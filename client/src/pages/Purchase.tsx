@@ -266,7 +266,9 @@ const Purchase: FC = () => {
 							<LicenseStoreSection />
 						)}
 
-						{activeSection === "activation-cards" && <ActivationCardRedeem />}\n\n\t\t		\t\t{/* Historial */}
+						{activeSection === "activation-cards" && <ActivationCardRedeem />}
+
+\t\t		\t\t{/* Historial */}
 						{activeSection === "transactions" && (
 							<PurchaseOrders orders={orders} loadOrders={loadOrdersWrapper} />
 						)}
@@ -313,7 +315,8 @@ const Purchase: FC = () => {
 						{!isConnected &&
 							activeSection !== "manual-payments" &&
 							activeSection !== "transactions" &&
-							activeSection !== "categories" && (
+							activeSection !== "categories" &&
+							activeSection !== "activation-cards" && (
 								<Alert className="mt-8">
 									<AlertCircle className="h-4 w-4" />
 									<AlertDescription>
