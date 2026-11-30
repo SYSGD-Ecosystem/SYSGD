@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 import { Ticket, CheckCircle2 } from "lucide-react";
 import api from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -10,7 +10,7 @@ import { toast } from "sonner";
 export default function ActivationCardRedeem() {
   const [code, setCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const redeem = async (event: React.FormEvent<HTMLFormElement>) => {
+  const redeem = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!code.trim()) { toast.error("Introduce tu código de activación"); return; }
     setSubmitting(true);
