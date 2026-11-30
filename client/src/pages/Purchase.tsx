@@ -268,7 +268,7 @@ const Purchase: FC = () => {
 
 						{activeSection === "activation-cards" && <ActivationCardRedeem />}
 
-\t\t		\t\t{/* Historial */}
+						{/* Historial */}
 						{activeSection === "transactions" && (
 							<PurchaseOrders orders={orders} loadOrders={loadOrdersWrapper} />
 						)}
