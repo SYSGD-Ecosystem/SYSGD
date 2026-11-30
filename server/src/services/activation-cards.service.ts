@@ -70,7 +70,13 @@ export const redeemActivationCard = async (userId: string, rawCode: string) => {
     if (card.affiliate_user_id === userId) throw new Error("No puedes activar una tarjeta que tienes asignada para distribuir");
     const userResult = await client.query<{ user_data: { billing?: unknown } | null }>("SELECT user_data FROM users WHERE id = $1 FOR UPDATE", [userId]);
     if (userResult.rows.length === 0) throw new Error("Usuario no encontrado");
-    const billing = activatePlanBilling(normalizeBillingState(userResult.rows[0].user_data?.billing), card.tier, card.duration_months);
+    const currentBilling = normalizeBillingState(userResult.rows[0].user_data?.billing);
+    const currentExpiry = currentBilling.plan_validity?.expires_at;
+    const now = new Date();
+    const activationStart = currentBilling.tier === card.tier && currentExpiry && new Date(currentExpiry).getTime() > now.getTime()
+      ? new Date(currentExpiry)
+      : now;
+    const billing = activatePlanBilling(currentBilling, card.tier, card.duration_months, activationStart);
     await client.query("UPDATE users SET user_data = jsonb_set(COALESCE(user_data, '{}'::jsonb), '{billing}', $1::jsonb) WHERE id = $2", [JSON.stringify(billing), userId]);
     await client.query("UPDATE activation_cards SET status = 'redeemed', activated_by = $1, redeemed_at = NOW() WHERE id = $2", [userId, card.id]);
     if (card.affiliate_user_id) await client.query("INSERT INTO affiliate_referrals (affiliate_user_id, referred_user_id, activation_card_id) VALUES ($1,$2,$3) ON CONFLICT (referred_user_id) DO NOTHING", [card.affiliate_user_id, userId, card.id]);
