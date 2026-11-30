@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { apiFetch } from "@/lib/api";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -56,7 +56,7 @@ export default function ActivationCardsPage() {
     } catch (e) { setError(e instanceof Error ? e.message : "No se pudieron cargar las tarjetas"); }
   };
 
-  const createBatch = async (event: React.FormEvent<HTMLFormElement>) => {
+  const createBatch = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault(); setLoading(true); setError(null); setSuccess(null); setGenerated(null);
     try {
       const result = await apiFetch<GeneratedBatch>("/api/activation-cards/admin/batches", {
