@@ -4,6 +4,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { createServer } from "http";
 import { initDatabase } from "./initDatabase";
+import { initActivationCardsDatabase } from "./initActivationCardsDatabase";
 import routes from "./routes";
 import passport from "passport";
 import "./passport";
@@ -126,6 +127,7 @@ app.get("/", (_req, res) => {
 
 if (shouldInitDB) {
 	initDatabase()
+		.then(() => initActivationCardsDatabase())
 		.then(() => {
 			initSocketIO(httpServer);
 			httpServer.listen(PORT, () => {
@@ -137,8 +139,15 @@ if (shouldInitDB) {
 			process.exit(1);
 		});
 } else {
-	initSocketIO(httpServer);
-	httpServer.listen(PORT, () => {
-		console.log(`🚀 SYSGD corriendo en http://localhost:${PORT}`);
-	});
+	initActivationCardsDatabase()
+		.then(() => {
+			initSocketIO(httpServer);
+			httpServer.listen(PORT, () => {
+				console.log(`🚀 SYSGD corriendo en http://localhost:${PORT}`);
+			});
+		})
+		.catch((error) => {
+			console.error("Error al inicializar las tablas de tarjetas:", error);
+			process.exit(1);
+		});
 }
