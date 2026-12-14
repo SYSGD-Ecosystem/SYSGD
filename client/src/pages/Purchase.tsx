@@ -120,7 +120,6 @@ const Purchase: FC = () => {
 		{ id: "manual-payments", label: "Ofertas dentro de Cuba", icon: CreditCard },
 		{ id: "credits", label: "Comprar Créditos", icon: Zap },
 		{ id: "plans", label: "Planes Suscripción", icon: Package },
-		{ id: "licenses", label: "SYSGD Store", icon: Package },
 		{ id: "activation-cards", label: "Canjear tarjeta", icon: Ticket },
 		{ id: "licenses", label: "SYSGD Desktop", icon: Monitor },
 		{ id: "transactions", label: "Historial", icon: History },
@@ -319,9 +318,6 @@ const Purchase: FC = () => {
 							activeSection !== "transactions" &&
 							activeSection !== "categories" &&
 							activeSection !== "activation-cards" && (
-								<Alert className="mt-8">
-									<AlertCircle className="h-4 w-4" />
-							activeSection !== "categories" && (
 								<Alert className="flex gap-2 items-center justify-center mt-8">
 									<div>
 										<AlertCircle className="h-4 w-4" />
