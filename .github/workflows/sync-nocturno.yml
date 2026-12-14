@@ -2,11 +2,8 @@ name: Sincronización Nocturna Inteligente
 
 on:
   schedule:
-    - cron: '0 3 * * *' # 03:00 UTC (bien dentro de la ventana nocturna de Railway)
+    - cron: '0 1 * * *' # 01:00 UTC
   workflow_dispatch:
-
-permissions:
-  contents: write
 
 jobs:
   sync:
