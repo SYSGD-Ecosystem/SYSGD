@@ -184,8 +184,8 @@ constructor(
     companion object {
         private const val DEFAULT_WORKSPACE_ID = "workspace_default"
         private const val TCP_MONTH_DAY_COLUMN_WIDTH = 16f
-        private const val TCP_MONTH_VALUE_COLUMN_WIDTH = 34f
-        private const val TCP_MONTH_TABLE_WIDTH = 600f
+        private const val TCP_MONTH_VALUE_COLUMN_WIDTH = 52f  //34f 
+        private const val TCP_MONTH_TABLE_WIDTH = 816f //600f A4=842x595
         private val REGISTRO_KEY = stringPreferencesKey("registro_tcp")
         private val LAST_SYNC_KEY = stringPreferencesKey("last_sync")
         private val LOCAL_MODIFIED_KEY = stringPreferencesKey("local_modified")
@@ -804,6 +804,24 @@ constructor(
                             gastoCuentaId = CuentasContablesPorDefecto.gastosActividad().id
                     )
             )
+        } else {
+            val ingresoCuentaId =
+                    if (actualConfig.ingresoCuentaId == CuentasContablesPorDefecto.ID_INGRESOS_VENTAS_LEGACY)
+                            CuentasContablesPorDefecto.ingresosVentas().id
+                    else actualConfig.ingresoCuentaId
+            val gastoCuentaId =
+                    if (actualConfig.gastoCuentaId == CuentasContablesPorDefecto.ID_GASTOS_ACTIVIDAD_LEGACY)
+                            CuentasContablesPorDefecto.gastosActividad().id
+                    else actualConfig.gastoCuentaId
+            if (ingresoCuentaId != actualConfig.ingresoCuentaId || gastoCuentaId != actualConfig.gastoCuentaId) {
+                posIntegrationConfigDao.insert(
+                        actualConfig.copy(
+                                ingresoCuentaId = ingresoCuentaId,
+                                gastoCuentaId = gastoCuentaId,
+                                updatedAt = System.currentTimeMillis()
+                        )
+                )
+            }
         }
 
         refreshAutoCalculatedTributos(modifiedByUser = false)
@@ -1390,6 +1408,7 @@ constructor(
                             anuncios = row?.anuncios?.sanitizeText() ?: "",
                             css20 = row?.css20?.sanitizeText() ?: "",
                             css14 = row?.css14?.sanitizeText() ?: "",
+                            cssSubsidio = "5",
                             otros = row?.otros?.sanitizeText() ?: "",
                             restauracion = row?.restauracion?.sanitizeText() ?: "",
                             arrendamiento = row?.arrendamiento?.sanitizeText() ?: "",
@@ -1670,7 +1689,13 @@ constructor(
 
     suspend fun updateGenerales(data: GeneralesData) {
         val current = getRegistro()
-        saveUserEditedRegistro(current.copy(generales = data))
+        saveUserEditedRegistro(current.copy(generales = data.copy(anio = current.generales.anio)))
+    }
+
+    suspend fun selectFiscalYear(year: Int) {
+        val normalizedYear = year.coerceIn(1900, 2200)
+        val current = getRegistro()
+        saveUserEditedRegistro(current.copy(generales = current.generales.copy(anio = normalizedYear)))
     }
 
     suspend fun addIngreso(
@@ -1700,13 +1725,15 @@ constructor(
             ingresoCuentaId: String = "",
             gasto: Double?,
             gastoCuentaId: String = "",
-            nota: String = ""
+            nota: String = "",
+            year: Int? = null
     ) {
         val ingresoNormalizado = ingreso?.takeIf { it > 0.0 }
         val gastoNormalizado = gasto?.takeIf { it > 0.0 }
         if (ingresoNormalizado == null && gastoNormalizado == null) return
 
         val current = getRegistro()
+        val entryYear = year ?: current.generales.anio
         val ingresos = current.ingresos.toMutableMap()
         val gastos = current.gastos.toMutableMap()
 
@@ -1716,6 +1743,7 @@ constructor(
             monthEntries.add(
                     DayAmountRow(
                             id = entryId,
+                            anio = entryYear,
                             dia = dia.toString(),
                             importe = String.format(Locale.US, "%.2f", it)
                     )
@@ -1730,6 +1758,7 @@ constructor(
             monthEntries.add(
                     DayAmountRow(
                             id = entryId,
+                            anio = entryYear,
                             dia = dia.toString(),
                             importe = String.format(Locale.US, "%.2f", it)
                     )
@@ -1876,15 +1905,21 @@ constructor(
                 }
 
         val monthEntries = entries[month]?.toMutableList() ?: mutableListOf()
-        val previousEntry = monthEntries.firstOrNull { it.dia == oldDia.toString() }
+        val selectedYear = current.generales.anio
+        val previousEntry = monthEntries.firstOrNull { it.anio == selectedYear && it.dia == oldDia.toString() }
 
-        monthEntries.removeAll { it.dia == oldDia.toString() }
+        monthEntries.removeAll { it.anio == selectedYear && it.dia == oldDia.toString() }
 
         if (newDia in 1..31 && importe > 0) {
             val entryId =
                     previousEntry?.id?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
             monthEntries.add(
-                    DayAmountRow(entryId, newDia.toString(), String.format("%.2f", importe))
+                    DayAmountRow(
+                            id = entryId,
+                            anio = selectedYear,
+                            dia = newDia.toString(),
+                            importe = String.format(Locale.US, "%.2f", importe)
+                    )
             )
             saveEntryMetadata(entryId, month, type, cuenta, nota)
         } else {
@@ -1912,8 +1947,9 @@ constructor(
                 }
 
         val monthEntries = entries[month]?.toMutableList() ?: mutableListOf()
-        val idsEliminados = monthEntries.filter { it.dia == dia.toString() }.map { it.id }
-        monthEntries.removeAll { it.dia == dia.toString() }
+        val selectedYear = current.generales.anio
+        val idsEliminados = monthEntries.filter { it.anio == selectedYear && it.dia == dia.toString() }.map { it.id }
+        monthEntries.removeAll { it.anio == selectedYear && it.dia == dia.toString() }
         idsEliminados.forEach { deleteEntryMetadata(it) }
 
         entries[month] = monthEntries
@@ -1969,7 +2005,14 @@ constructor(
 
         val monthEntries = entries[month]?.toMutableList() ?: mutableListOf()
         val entryId = UUID.randomUUID().toString()
-        monthEntries.add(DayAmountRow(entryId, dia.toString(), String.format("%.2f", importe)))
+        monthEntries.add(
+                DayAmountRow(
+                        id = entryId,
+                        anio = current.generales.anio,
+                        dia = dia.toString(),
+                        importe = String.format(Locale.US, "%.2f", importe)
+                )
+        )
         saveEntryMetadata(entryId, month, type, cuenta, nota)
 
         entries[month] = monthEntries
@@ -2109,6 +2152,7 @@ constructor(
                     LedgerConstants.MONTHS.first()
                 }
         val dia = fecha.dayOfMonth.toString()
+        val entryYear = fecha.year
         val current = getRegistro()
         val entries =
                 when (type) {
@@ -2121,7 +2165,8 @@ constructor(
         val notas = ingresoGastoNotaDao.getAll().associateBy { it.ingresoGastoId }
         val entry =
                 monthEntries.firstOrNull {
-                    it.dia == dia &&
+                    it.anio == entryYear &&
+                            it.dia == dia &&
                             cuentas[it.id]?.cuentaId == cuentaId &&
                             notas[it.id]?.nota == nota
                 }
@@ -2142,6 +2187,7 @@ constructor(
             monthEntries.add(
                     DayAmountRow(
                             id = entryId,
+                            anio = entryYear,
                             dia = dia,
                             importe = String.format(Locale.US, "%.2f", importeDelta)
                     )
@@ -2676,6 +2722,7 @@ constructor(
                 TributoKeys.ANUNCIOS -> row.anuncios
                 TributoKeys.CSS20 -> row.css20
                 TributoKeys.CSS14 -> row.css14
+                TributoKeys.CSS_SUBSIDIO -> row.cssSubsidio
                 TributoKeys.OTROS -> row.otros
                 TributoKeys.RESTAURACION -> row.restauracion
                 TributoKeys.ARRENDAMIENTO -> row.arrendamiento
@@ -2693,6 +2740,7 @@ constructor(
                 TributoKeys.ANUNCIOS -> row.copy(anuncios = value)
                 TributoKeys.CSS20 -> row.copy(css20 = value)
                 TributoKeys.CSS14 -> row.copy(css14 = value)
+                TributoKeys.CSS_SUBSIDIO -> row.copy(cssSubsidio = value)
                 TributoKeys.OTROS -> row.copy(otros = value)
                 TributoKeys.RESTAURACION -> row.copy(restauracion = value)
                 TributoKeys.ARRENDAMIENTO -> row.copy(arrendamiento = value)
@@ -2778,8 +2826,9 @@ constructor(
     fun calculateAnnualReport(registro: RegistroTCP): AnnualReport {
         val monthly =
                 LedgerConstants.MONTHS.map { month ->
-                    val ingresos = monthTotal(registro.ingresos[month] ?: emptyList())
-                    val gastos = monthTotal(registro.gastos[month] ?: emptyList())
+                    val selectedYear = registro.generales.anio
+                    val ingresos = monthTotal((registro.ingresos[month] ?: emptyList()).filter { it.anio == selectedYear })
+                    val gastos = monthTotal((registro.gastos[month] ?: emptyList()).filter { it.anio == selectedYear })
                     val tribIndex = LedgerConstants.MONTHS.indexOf(month)
                     val tributos =
                             if (tribIndex < registro.tributos.size) {
@@ -2823,7 +2872,7 @@ constructor(
     }
 
     private fun tributosSubtotal(item: TributoRow): Double {
-        val keys = listOf("ventas", "fuerza", "sellos", "anuncios", "css20", "css14", "otros")
+        val keys = listOf("ventas", "fuerza", "sellos", "anuncios", "css20", "css14" , "cssSubsidio", "otros")
         return round2(
                 keys.sumOf { key ->
                     when (key) {
@@ -2833,6 +2882,7 @@ constructor(
                         "anuncios" -> item.anuncios.toDoubleOrNull() ?: 0.0
                         "css20" -> item.css20.toDoubleOrNull() ?: 0.0
                         "css14" -> item.css14.toDoubleOrNull() ?: 0.0
+                        "cssSubsidio" -> item.cssSubsidio.toDoubleOrNull() ?: 0.0
                         "otros" -> item.otros.toDoubleOrNull() ?: 0.0
                         else -> 0.0
                     }
@@ -2931,6 +2981,7 @@ constructor(
                             anuncios = row?.anuncios.orEmpty(),
                             css20 = row?.css20.orEmpty(),
                             css14 = row?.css14.orEmpty(),
+                            cssSubsidio = row?.cssSubsidio.orEmpty(),
                             otros = row?.otros.orEmpty(),
                             restauracion = row?.restauracion.orEmpty(),
                             arrendamiento = row?.arrendamiento.orEmpty(),
@@ -3163,8 +3214,9 @@ constructor(
                     if (importe == null || importe <= 0.0) return@mapNotNull null
                     DayAmountRow(
                             id = row.id.ifBlank { UUID.randomUUID().toString() },
+                            anio = row.anio,
                             dia = dia.toString(),
-                            importe = String.format("%.2f", importe)
+                            importe = String.format(Locale.US, "%.2f", importe)
                     )
                     // DayAmountRow(dia = dia.toString(), importe = String.format(Locale.US, "%.2f",importe))
                 }
@@ -3226,13 +3278,13 @@ constructor(
                                                     e = row.anuncios,
                                                     f = row.css20,
                                                     h = row.css14,
-                                                    i = row.otros,
-                                                    j = row.restauracion,
-                                                    l = row.arrendamiento,
-                                                    m = row.exonerado,
-                                                    n = row.otrosMFP,
-                                                    o = row.cuotaMensual,
-                                                    p = ""
+                                                    i = row.cssSubsidio,
+                                                    j = row.otros,
+                                                    l = row.restauracion,
+                                                    m = row.arrendamiento,
+                                                    n = row.exonerado,
+                                                    o = row.otrosMFP,
+                                                    p = row.cuotaMensual
                                             )
                                         }
                         )
@@ -3303,13 +3355,13 @@ constructor(
                                                     e = row.anuncios,
                                                     f = row.css20,
                                                     h = row.css14,
-                                                    i = row.otros,
-                                                    j = row.restauracion,
-                                                    l = row.arrendamiento,
-                                                    m = row.exonerado,
-                                                    n = row.otrosMFP,
-                                                    o = row.cuotaMensual,
-                                                    p = ""
+                                                    i = row.cssSubsidio,
+                                                    j = row.otros,
+                                                    l = row.restauracion,
+                                                    m = row.arrendamiento,
+                                                    n = row.exonerado,
+                                                    o = row.otrosMFP,
+                                                    p = row.cuotaMensual
                                             )
                                         }
                         )
@@ -3610,7 +3662,7 @@ constructor(
         val table = Table(widths)
         table.setWidth(TCP_MONTH_TABLE_WIDTH)
         table.setFixedLayout()
-        val monthCellHeight = 14f
+        val monthCellHeight = 12f
 
         table.addCell(textCell(title, boldFont, 9f, TextAlignment.CENTER, colspan = 24))
         LedgerConstants.MONTHS.forEach { month ->
@@ -3744,7 +3796,7 @@ constructor(
         )
         table.addCell(
                 textCell(
-                        "Cuota Mensual (5 %)051012",
+                        "Cuota Mensual (5%) 051012",
                         boldFont,
                         8f,
                         TextAlignment.CENTER,
@@ -3918,21 +3970,21 @@ constructor(
 
     private data class OfflineTributoRow(
             val mes: String,
-            val b: String,
-            val c: String,
-            val d: String,
-            val e: String,
-            val f: String,
-            val g: Double,
-            val h: String,
-            val i: String,
-            val j: String,
-            val k: Double,
-            val l: String,
-            val m: String,
-            val n: String,
-            val o: String,
-            val p: String
+            val b: String, //1
+            val c: String, //2
+            val d: String, //3
+            val e: String, //4
+            val f: String, //5
+            val g: Double, //6
+            val h: String, //7
+            val i: String, //8
+            val j: String, //9
+            val k: Double, //10
+            val l: String, //11
+            val m: String, //12
+            val n: String, //13
+            val o: String, //14
+            val p: String  //15
     )
 
     private data class OfflineTributoTotals(

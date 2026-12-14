@@ -2,14 +2,30 @@ import type { Request, Response } from "express";
 import jwt from "jsonwebtoken";
 import bcrypt from "bcrypt";
 import dotenv from "dotenv";
-import { findUserByemail, logUserLogin } from "../services/authService";
+import {
+	findUserByemail,
+	findAuthUserById,
+	logUserLogin,
+} from "../services/authService";
+import { getAuthSubject } from "../middlewares/auth-jwt";
 import { pool } from "../db";
 import { createDefaultUserData } from "../utils/billing";
 import { getClientIp, isIpFromCuba } from "../utils/ip";
 import { AdminTwoFactorService } from "../services/adminTwoFactor.service";
 import { LoginSecurityService } from "../services/loginSecurity.service";
 import { normalizeClientSource, type ClientSource } from "../utils/client-source";
+import { normalizeEmail } from "../utils/email";
 import { EmailVerificationService } from "../services/emailVerification.service";
+import { isSuperadminEmail } from "../utils/superadmin";
+import { notifySuperadminOfAdminLogin } from "../services/admin-login-alert.service";
+import { AuthAccountError, changeOwnPassword } from "../services/authAccount.service";
+import { recordUserActivity } from "../services/activity.service";
+import {
+	HEADER_SESIONES,
+	crearSesion,
+	generateAccessToken,
+	generarRefreshToken,
+} from "./sessions.controller";
 
 dotenv.config();
 
@@ -45,7 +61,9 @@ interface UserPayload {
 	privileges: string;
 }
 
-interface PendingTwoFactorPayload extends UserPayload {
+/** Formato del token pendiente de 2FA: solo identifica, sin PII. */
+interface PendingTwoFactorPayload {
+	id: string;
 	purpose: "login-2fa";
 }
 
@@ -65,6 +83,17 @@ const sendAuthSuccess = async (
 	token: string,
 	loginSource: ClientSource,
 ) => {
+	// Alerta al superadmin si OTRA cuenta admin inicia sesión. No bloquea el
+	// login; el envío es fire-and-forget dentro del servicio.
+	if (user.privileges === "admin" && !isSuperadminEmail(user.email)) {
+		notifySuperadminOfAdminLogin({
+			email: user.email,
+			name: user.name,
+			ip: getClientIp(req),
+			userAgent: req.headers["user-agent"] || "",
+			at: new Date(),
+		});
+	}
 	await logUserLogin(
 		user.id,
 		req.ip || "0.0.0.0",
@@ -74,20 +103,56 @@ const sendAuthSuccess = async (
 
 	setAuthCookie(res, token, 1000 * 60 * 60 * 24 * 7);
 
-	res.status(201).json({
-		message: "Login correcto",
-		token,
-		user,
-	});
+	// La app actual NO envia este header: recibe exactamente lo de siempre,
+	// mismo token de 7/30 dias y nada mas. Es lo que garantiza que los 470
+	// usuarios actuales sigan entrando sin enterarse de nada.
+	//
+	// La app nueva si lo envia y entra al flujo con refresh token.
+	if (req.headers[HEADER_SESIONES] !== "v1") {
+		res.status(201).json({
+			message: "Login correcto",
+			token,
+			user,
+		});
+		return;
+	}
+
+	const refreshToken = generarRefreshToken();
+
+	try {
+		const sessionId = await crearSesion({
+			userId: user.id,
+			refreshToken,
+			deviceId: (req.body?.deviceId as string) || null,
+			deviceNombre: (req.body?.deviceName as string) || null,
+			ip: req.ip || null,
+			userAgent: req.headers["user-agent"] || null,
+		});
+
+		res.status(201).json({
+			message: "Login correcto",
+			// Access corto. La app nueva lo refresca cada 15 min.
+			token: generateAccessToken(user),
+			refreshToken,
+			sessionId,
+			user,
+		});
+	} catch (err) {
+		// Si falla la sesion, no se cae el login: se devuelve el token viejo y
+		// la app funciona, solo que sin revocacion hasta que se reintente.
+		console.error("No se pudo crear la sesion, se devuelve token simple:", err);
+		res.status(201).json({
+			message: "Login correcto",
+			token,
+			user,
+		});
+	}
 };
 
 const createPendingTwoFactorToken = (user: UserPayload) =>
 	jwt.sign(
 		{
-			id: user.id,
-			email: user.email,
-			name: user.name,
-			privileges: user.privileges,
+			sub: user.id,
 			purpose: "login-2fa",
 		},
 		JWT_SECRET as string,
@@ -98,11 +163,25 @@ const parsePendingTwoFactorToken = (
 	token: string,
 ): PendingTwoFactorPayload | null => {
 	try {
-		const decoded = jwt.verify(token, JWT_SECRET as string) as PendingTwoFactorPayload;
+		const decoded = jwt.verify(
+			token,
+			JWT_SECRET as string,
+		) as { sub?: unknown; id?: unknown; purpose?: unknown };
 		if (decoded.purpose !== "login-2fa") {
 			return null;
 		}
-		return decoded;
+		// `sub` es el formato actual; `id` cubre tokens pendientes
+		// emitidos antes de minimizar el payload.
+		const subject =
+			typeof decoded.sub === "string" && decoded.sub.length > 0
+				? decoded.sub
+				: typeof decoded.id === "string" && decoded.id.length > 0
+					? decoded.id
+					: null;
+		if (!subject) {
+			return null;
+		}
+		return { id: subject, purpose: "login-2fa" };
 	} catch (error) {
 		console.error("Invalid pending 2FA token:", error);
 		return null;
@@ -115,14 +194,13 @@ export function generateJWT(user: {
 	name: string;
 	privileges: string;
 }) {
-	const expiresIn = user.privileges === "admin" ? "30m" : "30d";
+	const expiresIn = user.privileges === "admin" ? "7d" : "30d";
 
+	// El token solo identifica al sujeto (sub). Email, nombre y privilegios
+	// se hidratan desde la base de datos en cada request (isAuthenticated).
 	return jwt.sign(
 		{
-			id: user.id,
-			email: user.email,
-			name: user.name,
-			privileges: user.privileges,
+			sub: user.id,
 		},
 		JWT_SECRET as string,
 		{ expiresIn },
@@ -211,8 +289,7 @@ export const login = async (req: Request, res: Response) => {
 			privileges: user.privileges,
 		};
 
-		const enforceAdminTwoFactor =
-			user.privileges === "admin" && AdminTwoFactorService.isRequiredForAdmins();
+		const enforceAdminTwoFactor = false && user.privileges === "admin" && AdminTwoFactorService.isRequiredForAdmins();
 		const requiresTwoFactor =
 			enforceAdminTwoFactor || Boolean(user.two_factor_enabled);
 
@@ -273,7 +350,13 @@ export const verifyAdminTwoFactor = async (req: Request, res: Response) => {
 	}
 
 	try {
-		const result = await AdminTwoFactorService.verifyCode(pending.id, code);
+		const user = await findAuthUserById(pending.id);
+		if (!user) {
+			res.status(401).json({ message: "Usuario no encontrado" });
+			return;
+		}
+
+		const result = await AdminTwoFactorService.verifyCode(user.id, code);
 		if (!result.success) {
 			res.status(401).json({
 				message: result.error || "Codigo de verificacion invalido",
@@ -282,22 +365,12 @@ export const verifyAdminTwoFactor = async (req: Request, res: Response) => {
 			return;
 		}
 
-		const token = generateJWT({
-			id: pending.id,
-			email: pending.email,
-			name: pending.name,
-			privileges: pending.privileges,
-		});
+		const token = generateJWT(user);
 
 		await sendAuthSuccess(
 			req,
 			res,
-			{
-				id: pending.id,
-				email: pending.email,
-				name: pending.name,
-				privileges: pending.privileges,
-			},
+			user,
 			token,
 			normalizeClientSource(req.headers["x-app-source"], "unknown"),
 		);
@@ -321,10 +394,16 @@ export const resendAdminTwoFactor = async (req: Request, res: Response) => {
 	}
 
 	try {
+		const user = await findAuthUserById(pending.id);
+		if (!user) {
+			res.status(401).json({ message: "Usuario no encontrado" });
+			return;
+		}
+
 		const result = await AdminTwoFactorService.issueCode({
-			id: pending.id,
-			email: pending.email,
-			name: pending.name,
+			id: user.id,
+			email: user.email,
+			name: user.name,
 		});
 
 		if (!result.success) {
@@ -469,6 +548,37 @@ export const updateTwoFactorStatus = async (req: Request, res: Response) => {
 	}
 };
 
+export const changePassword = async (req: Request, res: Response) => {
+	const authUser = req.user as UserPayload | undefined;
+	const { currentPassword, newPassword } = req.body as {
+		currentPassword?: string;
+		newPassword?: string;
+	};
+
+	if (!authUser?.id) {
+		res.status(401).json({ message: "No autorizado" });
+		return;
+	}
+
+	try {
+		const result = await changeOwnPassword({
+			userId: authUser.id,
+			currentPassword: currentPassword ?? "",
+			newPassword: newPassword ?? "",
+		});
+
+		res.json(result);
+	} catch (error) {
+		if (error instanceof AuthAccountError) {
+			res.status(error.statusCode).json({ message: error.message });
+			return;
+		}
+
+		console.error("Error changing password:", error);
+		res.status(500).json({ message: "Error al cambiar la contraseña" });
+	}
+};
+
 export const deleteOwnAccount = async (req: Request, res: Response) => {
 	const authUser = req.user as UserPayload | undefined;
 	const { password } = req.body as { password?: string };
@@ -580,24 +690,52 @@ export const getCurrentUser = async (req: Request, res: Response) => {
 	const token = tokenFromHeader || req.cookies?.token;
 
 	if (!token) {
-		console.log("No token found");
 		res.status(401).json({ message: "No autorizado" });
 		return;
 	}
 
+	let decoded: unknown;
 	try {
-		const decoded = jwt.verify(token, JWT_SECRET as string) as UserPayload;
-
-		res.json({
-			id: decoded.id,
-			name: decoded.name,
-			email: decoded.email,
-			privileges: decoded.privileges,
-		});
-		console.log("User :", decoded.name);
+		decoded = jwt.verify(token, JWT_SECRET as string);
 	} catch (err) {
 		console.error("JWT verification error:", err);
 		res.status(401).json({ message: "Sesión inválida o expirada" });
+		return;
+	}
+
+	// El token solo identifica (sub). Los datos del usuario se leen de la DB
+	// para que la respuesta siempre refleje el estado real de la cuenta.
+	const subject = getAuthSubject(decoded);
+	if (!subject) {
+		res.status(401).json({ message: "Sesión inválida o expirada" });
+		return;
+	}
+
+	let user: UserPayload | null;
+	try {
+		user = await findAuthUserById(subject);
+	} catch (err) {
+		console.error("Error cargando usuario:", err);
+		res.status(500).json({ message: "Error interno del servidor" });
+		return;
+	}
+
+	if (!user) {
+		res.status(401).json({ message: "Sesión inválida o expirada" });
+		return;
+	}
+
+	res.json({
+		id: user.id,
+		name: user.name,
+		email: user.email,
+		privileges: user.privileges,
+	});
+
+	try {
+		await recordUserActivity(req, user.id, "app_start");
+	} catch (err) {
+		console.error("Error registrando actividad:", err);
 	}
 };
 
@@ -606,16 +744,17 @@ export const completeInvitedUserRegistration = async (
 	res: Response,
 ) => {
 	const { userId, name, password } = req.body;
+	const email = typeof req.body.email === "string" ? normalizeEmail(req.body.email) : "";
 
-	if (!userId || !name || !password) {
+	if (!userId || !name || !password || !email) {
 		res.status(400).json({ message: "Faltan datos requeridos" });
 		return;
 	}
 
 	try {
 		const defaultUserData = createDefaultUserData();
-		const userCheck = await findUserByemail(req.body.email);
-		if (!userCheck || userCheck.status !== "invited") {
+		const userCheck = await findUserByemail(email);
+		if (!userCheck || userCheck.id !== userId || userCheck.status !== "invited") {
 			res
 				.status(400)
 				.json({ message: "Usuario no válido o ya completó registro" });
@@ -633,7 +772,7 @@ export const completeInvitedUserRegistration = async (
 
 		const token = generateJWT({
 			id: userId,
-			email: req.body.email,
+			email: userCheck.email,
 			name: name,
 			privileges: userCheck.privileges,
 		});
@@ -645,7 +784,7 @@ export const completeInvitedUserRegistration = async (
 			token: token,
 			user: {
 				id: userId,
-				email: req.body.email,
+				email: userCheck.email,
 				name: name,
 				status: "active",
 			},
@@ -679,12 +818,5 @@ export const issueExternalToken = async (req: Request, res: Response) => {
 	});
 };
 
-export const logout = async (req: Request, res: Response) => {
-	res.clearCookie("token", {
-		httpOnly: true,
-		secure: process.env.NODE_ENV === "production",
-		sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
-	});
-
-	res.status(200).json({ message: "Sesión cerrada" });
-};
+// El logout que revoca de verdad vive en sessions.controller.ts y se importa
+// en auth.routes.ts. Este no revocaba nada, solo borraba la cookie.

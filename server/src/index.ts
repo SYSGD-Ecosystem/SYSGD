@@ -35,7 +35,7 @@ if (isAcceptAllOrigins) {
 		}),
 	);
 } else if (allowedOrigins.length === 0) {
-	console.log(`Aceptando solicitudes desde ${CLIENT_HOST}`);
+	console.log(`Aceptando solicitudes desde: ${CLIENT_HOST}`);
 	app.use(
 		cors({
 			origin: CLIENT_HOST,
@@ -95,8 +95,7 @@ app.get(
 			maxAge: 1000 * 60 * 60 * 24,
 		});
 
-		// console.log("Redirigiendo a cliente con token:", token);
-
+		// Nunca registrar el token en logs: es una credencial.
 		res.redirect(
 			`${process.env.CLIENT_HOST}/login?token=${token}` || `http://localhost:5173/login?token=${token}`,
 		);
@@ -124,14 +123,14 @@ app.get("/", (_req, res) => {
 	// 	}
 	// });
 });
-
+// console.log("test");
 if (shouldInitDB) {
 	initDatabase()
 		.then(() => initActivationCardsDatabase())
 		.then(() => {
 			initSocketIO(httpServer);
 			httpServer.listen(PORT, () => {
-				console.log(`🚀 SYSGD corriendo en http://localhost:${PORT}`);
+				console.log(`🚀 SYSGD Ecosystem corriendo en http://localhost:${PORT}`);
 			});
 		})
 		.catch((error) => {

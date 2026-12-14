@@ -11,6 +11,8 @@ import { registerIpRateLimit } from "../middlewares/rate-limit";
 import { isContabilidadSource, normalizeClientSource } from "../utils/client-source";
 import { EmailVerificationService } from "../services/emailVerification.service";
 import { createDefaultUserData } from "../utils/billing";
+import { normalizeEmail } from "../utils/email";
+import { isSuperadminEmail } from "../utils/superadmin";
 
 const router = Router();
 
@@ -77,7 +79,7 @@ const TIER_LIMITS = {
   }
 };
 
-type AndroidDistribution = "freemium" | "apklis" | "unknown";
+type AndroidDistribution = "freemium" | "apklis" | "tienda" | "unknown";
 
 const normalizeAndroidDistribution = (
   rawDistribution: unknown,
@@ -95,9 +97,50 @@ const normalizeAndroidDistribution = (
     typeof packageName === "string" ? packageName.split(",")[0].trim().toLowerCase() : "";
 
   if (normalizedPackage.endsWith(".freemium")) return "freemium";
-  if (normalizedPackage.startsWith("cu.lazaroysr96.sysgdcont")) return "apklis";
+  if (normalizedPackage.startsWith("cu.lazaroysr96.sysgdcont")) {
+    // La variante de Apklis NO lleva sufijo ".pro"; la de tienda sí.
+    return normalizedPackage.endsWith(".pro") ? "tienda" : "apklis";
+  }
 
   return "unknown";
+};
+
+/** Días de regalo según canal de distribución: Apklis 30, resto 7. */
+const DIAS_PRUEBA_POR_DISTRIBUCION: Record<string, number> = {
+  apklis: 30,
+  tienda: 7,
+  freemium: 7,
+  unknown: 7,
+};
+
+/**
+ * Activa un plan promocional de prueba HONESTO: tier pro pero marcado como
+ * prueba, con duración real en días (no meses) para que el cliente pueda
+ * mostrarle al usuario que está en un período de prueba.
+ */
+const construirPrueba = (baseUserData: ReturnType<typeof createDefaultUserData>, dias: number) => {
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + dias * 24 * 60 * 60 * 1000).toISOString();
+  const pruebaBilling = activatePlanBilling(baseUserData.billing, "pro", 1, now);
+
+  return {
+    ...baseUserData,
+    billing: {
+      ...pruebaBilling,
+      billing_cycle: {
+        ...pruebaBilling.billing_cycle,
+        next_reset: expiresAt,
+      },
+      plan_validity: pruebaBilling.plan_validity
+        ? {
+            ...pruebaBilling.plan_validity,
+            expires_at: expiresAt,
+            duration_days: dias,
+            source: "trial",
+          }
+        : pruebaBilling.plan_validity,
+    },
+  };
 };
 
 const buildRegistrationUserData = (
@@ -106,14 +149,14 @@ const buildRegistrationUserData = (
 ) => {
   const defaultUserData = createDefaultUserData();
 
-  if (registrationSource === "sysgd_cont_android" && distribution === "apklis") {
-    return {
-      ...defaultUserData,
-      billing: activatePlanBilling(defaultUserData.billing, "pro", 12),
-    };
+  if (registrationSource === "sysgd_cont_android") {
+    const dias =
+      DIAS_PRUEBA_POR_DISTRIBUCION[distribution as string] ?? DIAS_PRUEBA_POR_DISTRIBUCION.unknown;
+    return construirPrueba(defaultUserData, dias);
   }
 
-  return defaultUserData;
+  // Cuentas creadas desde el cliente principal (web): misma prueba de 7 días.
+  return construirPrueba(defaultUserData, DIAS_PRUEBA_POR_DISTRIBUCION.unknown);
 };
 
 // ============================================
@@ -125,8 +168,9 @@ router.get("/me", getCurrentUser);
 
 // Registro de nuevo usuario (primero se vuelve admin)
 router.post("/register", registerIpRateLimit, async (req, res) => {
-  const { name, email, password } = req.body;
-  
+  const { name, password } = req.body;
+  const email = typeof req.body.email === "string" ? normalizeEmail(req.body.email) : "";
+
   if (!name || !email || !password) {
     res.status(400).json({ error: "Datos incompletos" });
     return;
@@ -142,7 +186,7 @@ router.post("/register", registerIpRateLimit, async (req, res) => {
   const registrationUserData = buildRegistrationUserData(registrationSource, androidDistribution);
   const grantedPlan =
     registrationSource === "sysgd_cont_android" && androidDistribution === "apklis"
-      ? { tier: "pro", durationMonths: 12, reason: "android_apklis_bundle" }
+      ? { tier: "pro", durationDays: 30, reason: "android_apklis_trial" }
       : null;
 
   // Validar IP solo para sysgd-cont
@@ -161,7 +205,16 @@ router.post("/register", registerIpRateLimit, async (req, res) => {
     // Verificar si es el primer usuario (será admin)
     const { rows: existingUsers } = await pool.query("SELECT COUNT(*) FROM users");
     const isFirstUser = parseInt(existingUsers[0].count) === 0;
-    
+
+    const { rows: emailExists } = await pool.query(
+      "SELECT id FROM users WHERE LOWER(BTRIM(email)) = $1 LIMIT 1",
+      [email],
+    );
+    if (emailExists.length > 0) {
+      res.status(409).json({ error: "El email ya está registrado" });
+      return;
+    }
+
     const { rows } = await pool.query(
       `INSERT INTO users (name, email, password, privileges, status, user_data, registration_source, registration_meta) 
        VALUES ($1, $2, crypt($3, gen_salt('bf')), $4, 'active', $5, $6, $7) 
@@ -285,6 +338,8 @@ router.get("/plan", async (req, res) => {
             startedAt: billing.plan_validity.started_at,
             expiresAt: billing.plan_validity.expires_at,
             durationMonths: billing.plan_validity.duration_months,
+            durationDays: (billing.plan_validity as { duration_days?: number }).duration_days ?? null,
+            source: (billing.plan_validity as { source?: string }).source ?? null,
           }
         : null,
       limits: billing.limits || TIER_LIMITS.free,
@@ -423,7 +478,8 @@ router.get("/", async (req, res) => {
 
 // Crear usuario (admin)
 router.post("/", async (req, res) => {
-  const { name, email, password, privileges, status, user_data } = req.body;
+  const { name, password, privileges, status, user_data } = req.body;
+  const email = typeof req.body.email === "string" ? normalizeEmail(req.body.email) : "";
 
   if (!name || !email || !password) {
     res.status(400).json({ error: "Faltan datos obligatorios" });
@@ -431,6 +487,15 @@ router.post("/", async (req, res) => {
   }
 
   try {
+    const { rows: emailExists } = await pool.query(
+      "SELECT id FROM users WHERE LOWER(BTRIM(email)) = $1 LIMIT 1",
+      [email],
+    );
+    if (emailExists.length > 0) {
+      res.status(409).json({ error: "El usuario ya existe" });
+      return;
+    }
+
     // Merge user_data con valores por defecto
     const finalUserData = {
       ...DEFAULT_USER_DATA,
@@ -476,7 +541,32 @@ router.put("/:id/plan", updateAdminUserPlan);
 router.post("/:id/credits", async (req, res) => {
   const { amount, isPurchase = false, isBonus = false, bonusExpiresAt } = req.body;
   const userId = req.params.id;
-  
+
+  // Solo admin; los créditos del superadmin solo los toca el superadmin.
+  const caller = getCurrentUserData(req);
+  if (!caller || caller.privileges !== "admin") {
+    res.status(403).json({ error: "No autorizado" });
+    return;
+  }
+  try {
+    const { rows: targetRows } = await pool.query<{ email: string }>(
+      "SELECT email FROM users WHERE id = $1",
+      [userId],
+    );
+    if (
+      targetRows.length > 0 &&
+      isSuperadminEmail(targetRows[0].email) &&
+      !isSuperadminEmail(caller.email)
+    ) {
+      res.status(403).json({ error: "La cuenta superadmin no puede ser modificada" });
+      return;
+    }
+  } catch (error) {
+    console.error("Error en verificación de permisos:", error);
+    res.status(500).json({ error: "Error en verificación de permisos" });
+    return;
+  }
+
   if (typeof amount !== 'number' || amount <= 0) {
     res.status(400).json({ error: "Cantidad de créditos inválida" });
     return;
@@ -574,6 +664,46 @@ router.put("/:id/password", async (req, res) => {
   }
 });
 
+// router.get("/:id", async (req, res) => {
+
+//   const userId = req.params.id;
+//   const currentUser = getCurrentUserData(req);
+
+//   if (!userId) {
+//     res.status(400).json({ error: "ID inválido" });
+//     return;
+//   }
+
+//   if (!currentUser?.id) {
+//     res.status(401).json({ error: "Usuario no autenticado" });
+//     return;
+//   }
+
+//   if (currentUser.privileges !== "admin" && currentUser.id !== userId) {
+//     res.status(403).json({ error: "No autorizado para ver este usuario" });
+//     return;
+//   }
+
+//   try {
+//     const { rows } = await pool.query(
+//       "SELECT email, name FROM users WHERE id = $1",
+//       [userId]
+//     );
+
+//     if (rows.length === 0) {
+//       res.status(404).json({ error: "Datos de usuario no encontrados" });
+//       return;
+//     }
+
+//     const userData = rows[0].user_data || DEFAULT_USER_DATA;
+//     const billing = maybeRenewPlanCredits(normalizeBillingState(userData.billing));
+//     res.json({ ...userData, billing });
+//   } catch (error) {
+//     console.error("Error al obtener datos de usuario:", error);
+//     res.status(500).json({ error: "Error al obtener datos de usuario" });
+//   }
+// });
+
 router.delete("/:id", async (req, res) => {
   const userId = req.params.id;
   const currentUser = getCurrentUserData(req);
@@ -590,6 +720,26 @@ router.delete("/:id", async (req, res) => {
 
   if (currentUser.privileges !== "admin" && currentUser.id !== userId) {
     res.status(403).json({ error: "No autorizado para eliminar este usuario" });
+    return;
+  }
+
+  // Ni siquiera un admin puede eliminar al superadmin.
+  try {
+    const { rows: targetRows } = await pool.query<{ email: string }>(
+      "SELECT email FROM users WHERE id = $1",
+      [userId],
+    );
+    if (
+      targetRows.length > 0 &&
+      isSuperadminEmail(targetRows[0].email) &&
+      !isSuperadminEmail(currentUser.email)
+    ) {
+      res.status(403).json({ error: "La cuenta superadmin no puede ser eliminada" });
+      return;
+    }
+  } catch (error) {
+    console.error("Error en verificación de permisos:", error);
+    res.status(500).json({ error: "Error en verificación de permisos" });
     return;
   }
 

@@ -1,6 +1,32 @@
+import { Link } from "react-router-dom";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { useCatalogApps } from "@/hooks/useAppCatalog";
+import { toPublicSupabaseUrl } from "@/lib/format";
+import type { CatalogApp } from "@/types/appCatalog";
+
+// Enlace de respaldo por si el servidor no tiene versión publicada todavía.
+const GCTCP_PRO_FALLBACK_URL =
+	"https://github.com/lazaroysr96/gestor-contable-tcp-releases/releases";
+
+function catalogToCard(app: CatalogApp): AppCardProps {
+	const download =
+		app.release_download_url || app.download_url || GCTCP_PRO_FALLBACK_URL;
+	return {
+		icon: toPublicSupabaseUrl(app.icon_url) || "/ic_gestor_contable_tcp.png",
+		iconAlt: app.name,
+		name: app.name,
+		description: app.tagline || app.description,
+		price: app.price_label,
+		installUrl: download,
+		detailUrl: `/apps/${app.slug}`,
+		versionLabel: app.release_version_name
+			? `Versión ${app.release_version_name}`
+			: null,
+		platformLabels: app.platforms.length > 0 ? app.platforms : undefined,
+	};
+}
 
 const PLATFORM_TAGS = [
 	{ label: "Android", color: "bg-green-500" },
@@ -16,6 +42,9 @@ interface AppCardProps {
 	price: string;
 	installUrl: string;
 	platforms?: typeof PLATFORM_TAGS;
+	detailUrl?: string;
+	versionLabel?: string | null;
+	platformLabels?: string[];
 }
 
 function AppCard({
@@ -26,6 +55,9 @@ function AppCard({
 	price,
 	installUrl,
 	platforms = PLATFORM_TAGS,
+	detailUrl,
+	versionLabel,
+	platformLabels,
 }: AppCardProps) {
 	return (
 		<Card className="p-6 md:p-8 flex flex-col gap-4">
@@ -53,30 +85,51 @@ function AppCard({
 				{description}
 			</p>
 
-			{/* Footer: plataformas + botón */}
+			{/* Versión publicada */}
+			{versionLabel && (
+				<p className="text-xs text-muted-foreground">{versionLabel}</p>
+			)}
+
+			{/* Footer: plataformas + botones */}
 			<div className="flex items-center justify-between gap-4 mt-auto pt-2 border-t border-border/50">
 				<div className="flex gap-4 flex-wrap">
-					{platforms.map((p) => (
+					{(platformLabels ?? platforms.map((p) => p.label)).map((label) => (
 						<div
-							key={p.label}
+							key={label}
 							className="flex items-center gap-1.5 text-sm text-muted-foreground"
 						>
-							<div className={`h-2 w-2 rounded-full ${p.color}`} />
-							<span>{p.label}</span>
+							<div className="h-2 w-2 rounded-full bg-primary" />
+							<span>{label}</span>
 						</div>
 					))}
 				</div>
-				<Button asChild size="sm" className="rounded-full shrink-0">
-					<a href={installUrl} target="_blank" rel="noopener noreferrer">
-						Instalar
-					</a>
-				</Button>
+				<div className="flex gap-2 shrink-0">
+					{detailUrl && (
+						<Button asChild size="sm" variant="outline" className="rounded-full">
+							<Link to={detailUrl}>Ver más</Link>
+						</Button>
+					)}
+					<Button asChild size="sm" className="rounded-full">
+						<a href={installUrl} target="_blank" rel="noopener noreferrer">
+							Instalar
+						</a>
+					</Button>
+				</div>
 			</div>
 		</Card>
 	);
 }
 
-const apps: AppCardProps[] = [
+const STATIC_APPS: AppCardProps[] = [
+	{
+		icon: "/ic_gestor_contable_tcp.png",
+		iconAlt: "Gestor Contable TCP Pro",
+		name: "Gestor Contable TCP Pro",
+		description:
+			"Gestiona tu negocio de forma eficiente desde tu móvil. Permite registrar gastos e ingresos, administrar compras y ventas en puntos de venta, y consultar el nomenclador CNAE integrado.",
+		price: "Pro",
+		installUrl: GCTCP_PRO_FALLBACK_URL,
+	},
 	{
 		icon: "/ic_gestor_contable_tcp.png",
 		iconAlt: "Gestor Contable TCP",
@@ -98,7 +151,14 @@ const apps: AppCardProps[] = [
 	},
 ];
 
+
+
 export default function AppsPage() {
+	// Catálogo servido por el servidor (lo publica el admin). Sin red o sin
+	// apps publicadas, se muestra el contenido fijo anterior.
+	const { apps, loading } = useCatalogApps();
+	const cards: AppCardProps[] =
+		apps.length > 0 ? apps.map(catalogToCard) : STATIC_APPS;
 	return (
 		<div className="py-16 md:py-24">
 			<div className="container mx-auto px-4 md:px-6">
@@ -123,9 +183,11 @@ export default function AppsPage() {
 
 					{/* Grid de apps */}
 					<div className="grid gap-6 md:grid-cols-2">
-						{apps.map((app) => (
-							<AppCard key={app.name} {...app} />
-						))}
+						{loading && cards.length === 0 ? (
+							<p className="text-muted-foreground">Cargando aplicaciones...</p>
+						) : (
+							cards.map((app) => <AppCard key={app.name} {...app} />)
+						)}
 					</div>
 				</div>
 			</div>
