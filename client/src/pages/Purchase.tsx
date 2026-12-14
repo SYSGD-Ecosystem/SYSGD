@@ -13,6 +13,7 @@ import {
 	AlertCircle,
 	Zap,
 	CreditCard,
+	Ticket,
 	Monitor,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -39,6 +40,7 @@ import type { Product } from "@/components/billing/components/ProductCard";
 import PurchaseCredits from "@/components/billing/PurchaseCredist";
 import LicenseStoreSection from "@/components/billing/LicenseStoreSection";
 import ManualPaymentPurchaseSection from "@/components/billing/ManualPaymentPurchaseSection";
+import ActivationCardRedeem from "@/components/billing/ActivationCardRedeem";
 
 // Definición de las secciones
 export type Section =
@@ -47,7 +49,8 @@ export type Section =
 	| "plans"
 	| "transactions"
 	| "categories"
-	| "licenses";
+	| "licenses"
+	| "activation-cards";
 
 interface NetworkInfo {
 	chainId: number;
@@ -117,6 +120,7 @@ const Purchase: FC = () => {
 		{ id: "manual-payments", label: "Ofertas dentro de Cuba", icon: CreditCard },
 		{ id: "credits", label: "Comprar Créditos", icon: Zap },
 		{ id: "plans", label: "Planes Suscripción", icon: Package },
+		{ id: "activation-cards", label: "Canjear tarjeta", icon: Ticket },
 		{ id: "licenses", label: "SYSGD Desktop", icon: Monitor },
 		{ id: "transactions", label: "Historial", icon: History },
 		{ id: "categories", label: "Uso de Créditos", icon: LayoutDashboard },
@@ -192,6 +196,7 @@ const Purchase: FC = () => {
 
 						<h1 className="text-lg font-semibold capitalize hidden sm:block">
 							{activeSection === "manual-payments" && "Pago nacional por Transfermovil"}
+							{activeSection === "activation-cards" && "Canjear tarjeta de activación"}
 							{activeSection === "credits" && "Comprar Créditos"}
 							{activeSection === "plans" && "Planes de Suscripción"}
 							{activeSection === "transactions" && "Historial de Compras"}
@@ -262,6 +267,8 @@ const Purchase: FC = () => {
 							<LicenseStoreSection />
 						)}
 
+						{activeSection === "activation-cards" && <ActivationCardRedeem />}
+
 						{/* Historial */}
 						{activeSection === "transactions" && (
 							<PurchaseOrders orders={orders} loadOrders={loadOrdersWrapper} />
@@ -309,7 +316,8 @@ const Purchase: FC = () => {
 						{!isConnected &&
 							activeSection !== "manual-payments" &&
 							activeSection !== "transactions" &&
-							activeSection !== "categories" && (
+							activeSection !== "categories" &&
+							activeSection !== "activation-cards" && (
 								<Alert className="flex gap-2 items-center justify-center mt-8">
 									<div>
 										<AlertCircle className="h-4 w-4" />
