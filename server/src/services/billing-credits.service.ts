@@ -26,7 +26,7 @@ export interface PlanValidity {
 	duration_months: PlanDurationMonths | null;
 	/** Duración real en días (pruebas y licencias Apklis). */
 	duration_days?: number | null;
-	/** "trial" = regalo/prueba; "purchase" = compra real. */
+	/** Origen: prueba, compra normal o una orden de pago manual. */
 	source?: string | null;
 	/** ID de la entidad que originó el plan (p. ej. una orden manual). */
 	source_id?: string | null;
