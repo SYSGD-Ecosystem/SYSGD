@@ -170,7 +170,9 @@ export interface BillingData {
     /** Pruebas promocionales: duración real en días. */
     duration_days?: number;
     /** "trial" = regalo/prueba; "purchase" = compra real. */
-    source?: "trial" | "purchase";
+    source?: string;
+    /** Identifica la orden manual que originó la activación, si corresponde. */
+    order_id?: string;
   } | null;
 }
 
@@ -225,6 +227,8 @@ export interface UpdatePlanData {
   tier?: UserTier;
   credits?: number;
   durationMonths?: 1 | 3 | 12;
+  source?: string;
+  orderId?: string;
 }
 
 export interface AddCreditsData {
