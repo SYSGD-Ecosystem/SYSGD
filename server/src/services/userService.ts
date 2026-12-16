@@ -168,6 +168,13 @@ export class UserService {
     const currentBilling = normalizeBillingState(currentRows[0].user_data?.billing);
     const nextTier = data.tier ?? currentBilling.tier;
     const activated = activatePlanBilling(currentBilling, nextTier, data.durationMonths);
+    if (activated.plan_validity && data.source) {
+      activated.plan_validity = {
+        ...activated.plan_validity,
+        source: data.source,
+        order_id: data.orderId ?? null,
+      };
+    }
 
     if (typeof data.credits === "number" && Number.isFinite(data.credits) && data.credits >= 0) {
       activated.plan_credits = data.credits;
@@ -190,6 +197,32 @@ export class UserService {
     );
 
     return rows[0].billing;
+  }
+
+  /**
+   * Restaura el estado de facturación previo a una orden provisional únicamente
+   * si esa misma orden sigue siendo el origen del plan vigente.
+   */
+  async restorePlanFromManualOrder(
+    userId: string,
+    orderId: string,
+    previousBilling: BillingData | null,
+  ): Promise<boolean> {
+    if (!previousBilling) return false;
+
+    const { rowCount } = await pool.query(
+      `UPDATE users
+       SET user_data = jsonb_set(
+         COALESCE(user_data, '{}'::jsonb),
+         '{billing}',
+         $1::jsonb
+       )
+       WHERE id = $2
+         AND user_data #>> '{billing,plan_validity,order_id}' = $3`,
+      [JSON.stringify(previousBilling), userId, orderId],
+    );
+
+    return (rowCount ?? 0) > 0;
   }
 
   // Agregar créditos
