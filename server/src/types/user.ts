@@ -169,8 +169,10 @@ export interface BillingData {
     duration_months: 1 | 3 | 12;
     /** Pruebas promocionales: duración real en días. */
     duration_days?: number;
-    /** "trial" = regalo/prueba; "purchase" = compra real. */
-    source?: "trial" | "purchase";
+    /** Origen de la vigencia del plan. */
+    source?: "trial" | "purchase" | "manual_payment_order";
+    /** ID de la orden que originó la vigencia, cuando corresponda. */
+    source_id?: string;
   } | null;
 }
 
