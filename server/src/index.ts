@@ -5,6 +5,7 @@ import fs from "node:fs";
 import { createServer } from "http";
 import { initDatabase } from "./initDatabase";
 import { initActivationCardsDatabase } from "./initActivationCardsDatabase";
+import { initManualPaymentDatabase } from "./initManualPaymentDatabase";
 import routes from "./routes";
 import passport from "passport";
 import "./passport";
@@ -127,6 +128,7 @@ app.get("/", (_req, res) => {
 if (shouldInitDB) {
 	initDatabase()
 		.then(() => initActivationCardsDatabase())
+		.then(() => initManualPaymentDatabase())
 		.then(() => {
 			initSocketIO(httpServer);
 			httpServer.listen(PORT, () => {
@@ -139,6 +141,7 @@ if (shouldInitDB) {
 		});
 } else {
 	initActivationCardsDatabase()
+		.then(() => initManualPaymentDatabase())
 		.then(() => {
 			initSocketIO(httpServer);
 			httpServer.listen(PORT, () => {
