@@ -268,14 +268,20 @@ export const createManualPaymentOrder = async (
 		],
 	);
 
+	const createdOrder = rows[0];
+
 	if (status === "provisional") {
-		await userService.updatePlan(userId, {
-			tier: product.tier,
-			durationMonths: product.duration_months,
-		});
+		await userService.updatePlan(
+			userId,
+			{
+				tier: product.tier,
+				durationMonths: product.duration_months,
+			},
+			{ type: "manual_payment_order", orderId: createdOrder.id },
+		);
 	}
 
-	return rows[0];
+	return createdOrder;
 };
 
 // export const listAllManualPaymentOrders = async (): Promise<ManualPaymentOrder[]> => {
@@ -328,10 +334,21 @@ export const reviewManualPaymentOrder = async (
 	}
 
 	if (input.status === "approved" && currentOrder.status !== "provisional") {
-		await userService.updatePlan(currentOrder.user_id, {
-			tier: currentOrder.plan_tier,
-			durationMonths: currentOrder.duration_months,
-		});
+		await userService.updatePlan(
+			currentOrder.user_id,
+			{
+				tier: currentOrder.plan_tier,
+				durationMonths: currentOrder.duration_months,
+			},
+			{ type: "manual_payment_order", orderId: currentOrder.id },
+		);
+	}
+
+	if (input.status === "rejected" && currentOrder.status === "provisional") {
+		await userService.revokeManualPaymentOrderPlan(
+			currentOrder.user_id,
+			currentOrder.id,
+		);
 	}
 
 	const { rows: updatedRows } = await pool.query<ManualPaymentOrder>(
