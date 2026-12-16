@@ -155,7 +155,11 @@ export class UserService {
   }
 
   // Actualizar tier y créditos
-  async updatePlan(userId: string, data: UpdatePlanData): Promise<BillingData> {
+  async updatePlan(
+    userId: string,
+    data: UpdatePlanData,
+    origin?: { type: "manual_payment_order"; orderId: string }
+  ): Promise<BillingData> {
     const { rows: currentRows } = await pool.query<{ user_data: UserData | null }>(
       "SELECT user_data FROM users WHERE id = $1",
       [userId]
@@ -168,6 +172,14 @@ export class UserService {
     const currentBilling = normalizeBillingState(currentRows[0].user_data?.billing);
     const nextTier = data.tier ?? currentBilling.tier;
     const activated = activatePlanBilling(currentBilling, nextTier, data.durationMonths);
+
+    if (origin && activated.plan_validity) {
+      activated.plan_validity = {
+        ...activated.plan_validity,
+        source: origin.type,
+        source_id: origin.orderId,
+      };
+    }
 
     if (typeof data.credits === "number" && Number.isFinite(data.credits) && data.credits >= 0) {
       activated.plan_credits = data.credits;
@@ -190,6 +202,54 @@ export class UserService {
     );
 
     return rows[0].billing;
+  }
+
+  /**
+   * Revoca el plan únicamente si la vigencia actual fue activada por esta orden.
+   * Un plan posterior (tarjeta, otra compra o cambio administrativo) nunca se toca.
+   */
+  async revokeManualPaymentOrderPlan(userId: string, orderId: string): Promise<boolean> {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const { rows } = await client.query<{ user_data: UserData | null }>(
+        "SELECT user_data FROM users WHERE id = $1 FOR UPDATE",
+        [userId]
+      );
+      if (rows.length === 0) {
+        throw new Error("Usuario no encontrado");
+      }
+
+      const currentBilling = normalizeBillingState(rows[0].user_data?.billing);
+      const validity = currentBilling.plan_validity;
+      if (
+        validity?.source !== "manual_payment_order" ||
+        validity.source_id !== orderId
+      ) {
+        await client.query("COMMIT");
+        return false;
+      }
+
+      const revokedBilling = activatePlanBilling(currentBilling, "free");
+      await client.query(
+        `UPDATE users
+         SET user_data = jsonb_set(
+           COALESCE(user_data, '{}'::jsonb),
+           '{billing}',
+           $1::jsonb
+         )
+         WHERE id = $2`,
+        [JSON.stringify(revokedBilling), userId]
+      );
+
+      await client.query("COMMIT");
+      return true;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   // Agregar créditos
