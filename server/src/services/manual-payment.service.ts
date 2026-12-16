@@ -8,6 +8,7 @@ import type {
 	ReviewManualPaymentOrderInput,
 } from "../types/manualPayment";
 import { UserService } from "./userService";
+import type { BillingData } from "../types/user";
 
 // const RECEIVER_CARD = "9238-1299-7124-1767";
 // const CONFIRMATION_PHONE = "51158544";
@@ -222,6 +223,14 @@ export const createManualPaymentOrder = async (
 			? new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
 			: null;
 
+	const previousBillingResult = status === "provisional"
+		? await pool.query<{ billing: BillingData | null }>(
+			"SELECT user_data->'billing' AS billing FROM users WHERE id = $1",
+			[userId],
+		)
+		: null;
+	const previousBilling = previousBillingResult?.rows[0]?.billing ?? null;
+
 	const { rows } = await pool.query<ManualPaymentOrder>(
 		`INSERT INTO manual_payment_orders (
 		      user_id,
@@ -272,6 +281,8 @@ export const createManualPaymentOrder = async (
 		await userService.updatePlan(userId, {
 			tier: product.tier,
 			durationMonths: product.duration_months,
+			source: "manual_payment_order",
+			orderId: rows[0].id,
 		});
 	}
 
@@ -307,11 +318,11 @@ export const reviewManualPaymentOrder = async (
 	reviewerId: string,
 	input: ReviewManualPaymentOrderInput,
 ): Promise<ManualPaymentOrder> => {
-	const { rows } = await pool.query<ManualPaymentOrder>(
+	const { rows } = await pool.query<ManualPaymentOrder & { previous_billing: BillingData | null }>(
 		`SELECT id, user_id, product_id, plan_tier, duration_months, expected_amount_cup,
 		        status, payer_phone, sms_message, sms_transaction_id, sms_amount_cup,
 		        sms_payment_date, confirmation_phone_acknowledged, receiver_phone_shared,
-		        receiver_card, confirmation_phone, grace_expires_at, reviewed_at,
+		        receiver_card, confirmation_phone, grace_expires_at, previous_billing, reviewed_at,
 		        reviewed_by, review_notes, created_at, updated_at
 		   FROM manual_payment_orders
 		  WHERE id = $1`,
@@ -331,7 +342,17 @@ export const reviewManualPaymentOrder = async (
 		await userService.updatePlan(currentOrder.user_id, {
 			tier: currentOrder.plan_tier,
 			durationMonths: currentOrder.duration_months,
+			source: "manual_payment_order",
+			orderId: currentOrder.id,
 		});
+	}
+
+	if (input.status === "rejected" && currentOrder.status === "provisional") {
+		await userService.restorePlanFromManualOrder(
+			currentOrder.user_id,
+			currentOrder.id,
+			currentOrder.previous_billing,
+		);
 	}
 
 	const { rows: updatedRows } = await pool.query<ManualPaymentOrder>(
