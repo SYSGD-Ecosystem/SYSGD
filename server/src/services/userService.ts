@@ -160,48 +160,58 @@ export class UserService {
     data: UpdatePlanData,
     origin?: { type: "manual_payment_order"; orderId: string }
   ): Promise<BillingData> {
-    const { rows: currentRows } = await pool.query<{ user_data: UserData | null }>(
-      "SELECT user_data FROM users WHERE id = $1",
-      [userId]
-    );
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const { rows: currentRows } = await client.query<{ user_data: UserData | null }>(
+        "SELECT user_data FROM users WHERE id = $1 FOR UPDATE",
+        [userId]
+      );
 
-    if (currentRows.length === 0) {
-      throw new Error("Usuario no encontrado");
+      if (currentRows.length === 0) {
+        throw new Error("Usuario no encontrado");
+      }
+
+      const currentBilling = normalizeBillingState(currentRows[0].user_data?.billing);
+      const nextTier = data.tier ?? currentBilling.tier;
+      const activated = activatePlanBilling(currentBilling, nextTier, data.durationMonths);
+
+      if (origin && activated.plan_validity) {
+        activated.plan_validity = {
+          ...activated.plan_validity,
+          source: origin.type,
+          source_id: origin.orderId,
+        };
+      }
+
+      if (typeof data.credits === "number" && Number.isFinite(data.credits) && data.credits >= 0) {
+        activated.plan_credits = data.credits;
+        activated.ai_task_credits =
+          data.credits +
+          activated.purchased_credits +
+          activated.bonus_credits.reduce((acc, item) => acc + item.amount, 0);
+      }
+
+      const { rows } = await client.query<{ billing: BillingData }>(
+        `UPDATE users
+         SET user_data = jsonb_set(
+           COALESCE(user_data, '{}'::jsonb),
+           '{billing}',
+           $1::jsonb
+         )
+         WHERE id = $2
+         RETURNING user_data->'billing' as billing`,
+        [JSON.stringify(activated), userId]
+      );
+
+      await client.query("COMMIT");
+      return rows[0].billing;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
     }
-
-    const currentBilling = normalizeBillingState(currentRows[0].user_data?.billing);
-    const nextTier = data.tier ?? currentBilling.tier;
-    const activated = activatePlanBilling(currentBilling, nextTier, data.durationMonths);
-
-    if (origin && activated.plan_validity) {
-      activated.plan_validity = {
-        ...activated.plan_validity,
-        source: origin.type,
-        source_id: origin.orderId,
-      };
-    }
-
-    if (typeof data.credits === "number" && Number.isFinite(data.credits) && data.credits >= 0) {
-      activated.plan_credits = data.credits;
-      activated.ai_task_credits =
-        data.credits +
-        activated.purchased_credits +
-        activated.bonus_credits.reduce((acc, item) => acc + item.amount, 0);
-    }
-
-    const { rows } = await pool.query<{ billing: BillingData }>(
-      `UPDATE users 
-       SET user_data = jsonb_set(
-         COALESCE(user_data, '{}'::jsonb),
-         '{billing}',
-         $1::jsonb
-       )
-       WHERE id = $2
-       RETURNING user_data->'billing' as billing`,
-      [JSON.stringify(activated), userId]
-    );
-
-    return rows[0].billing;
   }
 
   /**
