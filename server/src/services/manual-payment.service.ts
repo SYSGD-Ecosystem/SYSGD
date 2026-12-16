@@ -307,9 +307,15 @@ export const createManualPaymentOrder = async (
 
 export const listAllManualPaymentOrders = async (): Promise<ManualPaymentOrder[]> => {
 	const { rows } = await pool.query<ManualPaymentOrder>(
-		`SELECT o.*, users.name AS user_name, users.email AS user_email 
+		`SELECT o.id, o.user_id, o.product_id, o.plan_tier, o.duration_months,
+		        o.expected_amount_cup, o.status, o.payer_phone, o.sms_message,
+		        o.sms_transaction_id, o.sms_amount_cup, o.sms_payment_date,
+		        o.confirmation_phone_acknowledged, o.receiver_phone_shared,
+		        o.receiver_card, o.confirmation_phone, o.grace_expires_at,
+		        o.reviewed_at, o.reviewed_by, o.review_notes, o.created_at,
+		        o.updated_at, users.name AS user_name, users.email AS user_email
 		   FROM manual_payment_orders o LEFT JOIN users ON o.user_id = users.id
-		  ORDER BY created_at DESC`,
+		  ORDER BY o.created_at DESC`,
 	);
 
 	return rows;
