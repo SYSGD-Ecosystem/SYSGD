@@ -248,9 +248,10 @@ export const createManualPaymentOrder = async (
 		      receiver_phone_shared,
 		      receiver_card,
 		      confirmation_phone,
-		      grace_expires_at
+		      grace_expires_at,
+		      previous_billing
 		   ) VALUES (
-		      $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
+		      $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
 		   )
 		   RETURNING id, user_id, product_id, plan_tier, duration_months, expected_amount_cup,
 		             status, payer_phone, sms_message, sms_transaction_id, sms_amount_cup,
@@ -274,6 +275,7 @@ export const createManualPaymentOrder = async (
 			RECEIVER_CARD,
 			CONFIRMATION_PHONE,
 			graceExpiresAt,
+			previousBilling ? JSON.stringify(previousBilling) : null,
 		],
 	);
 
