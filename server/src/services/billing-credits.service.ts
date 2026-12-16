@@ -28,6 +28,8 @@ export interface PlanValidity {
 	duration_days?: number | null;
 	/** "trial" = regalo/prueba; "purchase" = compra real. */
 	source?: string | null;
+	/** ID de la entidad que originó el plan (p. ej. una orden manual). */
+	source_id?: string | null;
 	/** Producto que originó la vigencia (p. ej. "contability_tcp"). */
 	product?: string | null;
 	/** Datos de la licencia Apklis que activó el plan, si aplica. */
@@ -151,6 +153,8 @@ export const normalizeBillingState = (billingRaw: unknown): BillingState => {
 							: null,
 					source:
 						typeof rawValidity.source === "string" ? rawValidity.source : null,
+					source_id:
+						typeof rawValidity.source_id === "string" ? rawValidity.source_id : null,
 					product:
 						typeof rawValidity.product === "string" ? rawValidity.product : null,
 					apklis:
