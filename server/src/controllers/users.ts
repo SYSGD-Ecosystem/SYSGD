@@ -263,7 +263,13 @@ export const updateAdminUserPlan = async (req: Request, res: Response) => {
     }
 
     try {
-        const billing = await userService.updatePlan(userId, body);
+        // Los cambios hechos desde administración deben quedar identificados como tales,
+        // nunca aceptar un origen enviado por el cliente.
+        const billing = await userService.updatePlan(userId, {
+            ...body,
+            source: "admin",
+            orderId: undefined,
+        });
         res.json({
             message: "Plan actualizado correctamente",
             billing,
