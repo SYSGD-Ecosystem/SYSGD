@@ -77,6 +77,13 @@ export const redeemActivationCard = async (userId: string, rawCode: string) => {
       ? new Date(currentExpiry)
       : now;
     const billing = activatePlanBilling(currentBilling, card.tier, card.duration_months, activationStart);
+    if (billing.plan_validity) {
+      billing.plan_validity = {
+        ...billing.plan_validity,
+        source: "activation_card",
+        order_id: null,
+      };
+    }
     await client.query("UPDATE users SET user_data = jsonb_set(COALESCE(user_data, '{}'::jsonb), '{billing}', $1::jsonb) WHERE id = $2", [JSON.stringify(billing), userId]);
     await client.query("UPDATE activation_cards SET status = 'redeemed', activated_by = $1, redeemed_at = NOW() WHERE id = $2", [userId, card.id]);
     if (card.affiliate_user_id) await client.query("INSERT INTO affiliate_referrals (affiliate_user_id, referred_user_id, activation_card_id) VALUES ($1,$2,$3) ON CONFLICT (referred_user_id) DO NOTHING", [card.affiliate_user_id, userId, card.id]);
