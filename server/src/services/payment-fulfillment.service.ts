@@ -90,7 +90,9 @@ export const fulfillOrderIfNeeded = async (
 			currentBilling.limits = activatedBilling.limits;
 			currentBilling.ai_task_credits = activatedBilling.ai_task_credits;
 			currentBilling.billing_cycle = activatedBilling.billing_cycle;
-			currentBilling.plan_validity = activatedBilling.plan_validity;
+			currentBilling.plan_validity = activatedBilling.plan_validity
+				? { ...activatedBilling.plan_validity, source: "purchase", order_id: null }
+				: activatedBilling.plan_validity;
 		}
 
 		const normalizedAfter = normalizeBillingState(currentBilling);
