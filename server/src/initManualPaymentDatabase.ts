@@ -9,4 +9,10 @@ export async function initManualPaymentDatabase(): Promise<void> {
     ALTER TABLE manual_payment_orders
     ADD COLUMN IF NOT EXISTS previous_billing JSONB;
   `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS service_job_runs (
+      job_name TEXT PRIMARY KEY,
+      last_run_at TIMESTAMPTZ NOT NULL
+    );
+  `);
 }
