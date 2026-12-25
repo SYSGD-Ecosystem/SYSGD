@@ -154,42 +154,98 @@ export class UserService {
     }
   }
 
-  // Actualizar tier y créditos
+  // Actualizar tier y créditos; bloquea la fila para evitar pisar cambios concurrentes.
   async updatePlan(userId: string, data: UpdatePlanData): Promise<BillingData> {
-    const { rows: currentRows } = await pool.query<{ user_data: UserData | null }>(
-      "SELECT user_data FROM users WHERE id = $1",
-      [userId]
-    );
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const { rows: currentRows } = await client.query<{ user_data: UserData | null }>(
+        "SELECT user_data FROM users WHERE id = $1 FOR UPDATE",
+        [userId]
+      );
 
-    if (currentRows.length === 0) {
-      throw new Error("Usuario no encontrado");
+      if (currentRows.length === 0) {
+        throw new Error("Usuario no encontrado");
+      }
+
+      const currentBilling = normalizeBillingState(currentRows[0].user_data?.billing);
+      const nextTier = data.tier ?? currentBilling.tier;
+      const activated = activatePlanBilling(currentBilling, nextTier, data.durationMonths);
+      if (activated.plan_validity && data.source) {
+        activated.plan_validity = {
+          ...activated.plan_validity,
+          source: data.source,
+          order_id: data.orderId ?? null,
+        };
+      }
+
+      if (typeof data.credits === "number" && Number.isFinite(data.credits) && data.credits >= 0) {
+        activated.plan_credits = data.credits;
+        activated.ai_task_credits =
+          data.credits +
+          activated.purchased_credits +
+          activated.bonus_credits.reduce((acc, item) => acc + item.amount, 0);
+      }
+
+      const { rows } = await client.query<{ billing: BillingData }>(
+        `UPDATE users
+         SET user_data = jsonb_set(
+           COALESCE(user_data, '{}'::jsonb),
+           '{billing}',
+           $1::jsonb
+         )
+         WHERE id = $2
+         RETURNING user_data->'billing' as billing`,
+        [JSON.stringify(activated), userId]
+      );
+
+      await client.query("COMMIT");
+      return rows[0].billing;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
     }
+  }
 
-    const currentBilling = normalizeBillingState(currentRows[0].user_data?.billing);
-    const nextTier = data.tier ?? currentBilling.tier;
-    const activated = activatePlanBilling(currentBilling, nextTier, data.durationMonths);
-
-    if (typeof data.credits === "number" && Number.isFinite(data.credits) && data.credits >= 0) {
-      activated.plan_credits = data.credits;
-      activated.ai_task_credits =
-        data.credits +
-        activated.purchased_credits +
-        activated.bonus_credits.reduce((acc, item) => acc + item.amount, 0);
+  /** Restaura solo si la vigencia actual todavía pertenece a la orden indicada. */
+  async restorePlanFromManualOrder(
+    userId: string,
+    orderId: string,
+    previousBilling: BillingData | null
+  ): Promise<boolean> {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const { rows } = await client.query<{ user_data: UserData | null }>(
+        "SELECT user_data FROM users WHERE id = $1 FOR UPDATE",
+        [userId]
+      );
+      if (rows.length === 0) {
+        await client.query("COMMIT");
+        return false;
+      }
+      const currentBilling = normalizeBillingState(rows[0].user_data?.billing);
+      const validity = currentBilling.plan_validity;
+      if (validity?.source !== "manual_payment_order" || validity.order_id !== orderId) {
+        await client.query("COMMIT");
+        return false;
+      }
+      await client.query(
+        `UPDATE users
+         SET user_data = jsonb_set(COALESCE(user_data, '{}'::jsonb), '{billing}', $1::jsonb)
+         WHERE id = $2`,
+        [JSON.stringify(previousBilling ?? null), userId]
+      );
+      await client.query("COMMIT");
+      return true;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
     }
-
-    const { rows } = await pool.query<{ billing: BillingData }>(
-      `UPDATE users 
-       SET user_data = jsonb_set(
-         COALESCE(user_data, '{}'::jsonb),
-         '{billing}',
-         $1::jsonb
-       )
-       WHERE id = $2
-       RETURNING user_data->'billing' as billing`,
-      [JSON.stringify(activated), userId]
-    );
-
-    return rows[0].billing;
   }
 
   // Agregar créditos
