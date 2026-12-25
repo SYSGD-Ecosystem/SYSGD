@@ -209,6 +209,45 @@ export class UserService {
     }
   }
 
+  /** Restaura solo si la vigencia actual todavía pertenece a la orden indicada. */
+  async restorePlanFromManualOrder(
+    userId: string,
+    orderId: string,
+    previousBilling: BillingData | null
+  ): Promise<boolean> {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const { rows } = await client.query<{ user_data: UserData | null }>(
+        "SELECT user_data FROM users WHERE id = $1 FOR UPDATE",
+        [userId]
+      );
+      if (rows.length === 0) {
+        await client.query("COMMIT");
+        return false;
+      }
+      const currentBilling = normalizeBillingState(rows[0].user_data?.billing);
+      const validity = currentBilling.plan_validity;
+      if (validity?.source !== "manual_payment_order" || validity.order_id !== orderId) {
+        await client.query("COMMIT");
+        return false;
+      }
+      await client.query(
+        `UPDATE users
+         SET user_data = jsonb_set(COALESCE(user_data, '{}'::jsonb), '{billing}', $1::jsonb)
+         WHERE id = $2`,
+        [JSON.stringify(previousBilling ?? null), userId]
+      );
+      await client.query("COMMIT");
+      return true;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   // Agregar créditos
   async addCredits(
     userId: string, 
