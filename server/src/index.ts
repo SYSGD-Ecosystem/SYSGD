@@ -6,6 +6,7 @@ import { createServer } from "http";
 import { initDatabase } from "./initDatabase";
 import { initActivationCardsDatabase } from "./initActivationCardsDatabase";
 import { initManualPaymentDatabase } from "./initManualPaymentDatabase";
+import { checkExpiredManualPaymentOrders } from "./services/manual-payment-expiry.service";
 import routes from "./routes";
 import passport from "passport";
 import "./passport";
@@ -131,6 +132,14 @@ if (shouldInitDB) {
 		.then(() => initManualPaymentDatabase())
 		.then(() => {
 			initSocketIO(httpServer);
+			void checkExpiredManualPaymentOrders().catch((error) =>
+				console.error("[billing-check] Error en revisión inicial:", error)
+			);
+			setInterval(() => {
+				void checkExpiredManualPaymentOrders().catch((error) =>
+					console.error("[billing-check] Error en revisión periódica:", error)
+				);
+			}, 24 * 60 * 60 * 1000);
 			httpServer.listen(PORT, () => {
 				console.log(`🚀 SYSGD Ecosystem corriendo en http://localhost:${PORT}`);
 			});
@@ -144,6 +153,14 @@ if (shouldInitDB) {
 		.then(() => initManualPaymentDatabase())
 		.then(() => {
 			initSocketIO(httpServer);
+			void checkExpiredManualPaymentOrders().catch((error) =>
+				console.error("[billing-check] Error en revisión inicial:", error)
+			);
+			setInterval(() => {
+				void checkExpiredManualPaymentOrders().catch((error) =>
+					console.error("[billing-check] Error en revisión periódica:", error)
+				);
+			}, 24 * 60 * 60 * 1000);
 			httpServer.listen(PORT, () => {
 				console.log(`🚀 SYSGD corriendo en http://localhost:${PORT}`);
 			});
