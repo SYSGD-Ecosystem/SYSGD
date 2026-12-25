@@ -13,6 +13,7 @@ import qwen from "./qwen";
 import gema from "./gema";
 import openrouterai from "./openrouterai.routes";
 import openrouter from "./openrouter"; // new route for OpenRouter Agent
+import aiRoutes from "./ai"; // endpoint limpio: el cliente elige provider + model + systemPrompt
 import docApi from "./api"; // existing large router with document-management endpoints
 import chat  from "./chat";
 import agents from "./agents";
@@ -26,12 +27,22 @@ import veri from "./verification.routes";
 import updates from "./updates.routes";
 import timeEntries from "./time-entries";
 import contLedger from "./cont-ledger";
+import contWorkspaces from "./cont-workspaces";
+import gctcpSpace from "./gctcp-space.routes";
+import contTurnos from "./cont-turnos";
 import accountingDocuments from "./accounting-documents.routes";
 import nomenclators from "./nomenclators.routes";
 import adminRoutes from "./admin.routes";
+import supportRoutes from "./support.routes";
 import statsRoutes from "./stats.routes";
 import notificationsRoutes from "./notifications.routes";
 import licenseRoutes from "./license.routes";
+import activationCardRoutes from "./activation-cards.routes";
+import apklisClaimRoutes from "./apklis-claims.routes";
+import appReleasesRoutes from "./app-releases.routes";
+import appCatalogRoutes from "./app-catalog.routes";
+import blogRoutes from "./blog.routes";
+import descubre from "./descubre";
 
 const router = Router();
 
@@ -46,6 +57,7 @@ router.use("/qwen", qwen);
 router.use("/gema", gema);
 router.use("/openrouterai", openrouterai);
 router.use("/openrouter", openrouter);
+router.use("/ai", aiRoutes);
 router.use("/ideas", ideas);
 router.use("/", notes);
 router.use("/auth", authRoutes);
@@ -61,14 +73,25 @@ router.use("/verification", veri);
 router.use("/", taskConfig);
 router.use("/time-entries", timeEntries);
 router.use("/cont-ledger", contLedger);
+router.use("/cont-workspaces", contWorkspaces);
+router.use("/gctcp-space", gctcpSpace);
+router.use("/cont-turnos", contTurnos);
 router.use("/accounting-documents", accountingDocuments);
 router.use("/nomenclators", nomenclators);
 router.use("/admin", adminRoutes);
+router.use("/admin/support", supportRoutes);
 
 router.use(updates);
 router.use(statsRoutes);
 router.use(notificationsRoutes);
 router.use("/licenses", licenseRoutes);
+router.use("/activation-cards", activationCardRoutes);
+router.use("/apklis-claims", apklisClaimRoutes);
+router.use("/app-releases", appReleasesRoutes);
+router.use("/apps", appCatalogRoutes);
+router.use("/blog", blogRoutes);
+
+router.use("/descubre", descubre);
 
 
 // others (document registers, classification, etc.) remain in docApi

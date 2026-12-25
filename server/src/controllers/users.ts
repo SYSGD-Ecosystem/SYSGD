@@ -2,13 +2,16 @@ import type {  Request, Response } from "express";
 import { pool } from "../db";
 import bcrypt from "bcrypt";
 import { normalizeClientSource } from "../utils/client-source";
+import { normalizeEmail } from "../utils/email";
 import { UserService } from "../services/userService";
 import type { UpdatePlanData, UpdateUserData } from "../types/user";
+import { isSuperadminEmail } from "../utils/superadmin";
 
 
 export const register = async (req: Request, res: Response) => {
     //TODO: Implementar verificación de email
-    const { name, email, password } = req.body;
+    const { name, password } = req.body;
+    const email = typeof req.body.email === "string" ? normalizeEmail(req.body.email) : "";
     if (!name || !email || !password) {
         res.status(400).send("400");
         return;
@@ -24,7 +27,7 @@ export const register = async (req: Request, res: Response) => {
         }
 
         const userExists = await pool.query(
-            "SELECT id FROM users WHERE email = $1",
+            "SELECT id FROM users WHERE LOWER(BTRIM(email)) = $1 LIMIT 1",
             [email],
         );
         if (userExists.rows.length > 0) {
@@ -104,6 +107,39 @@ export const updateAdminUser = async (req: Request, res: Response) => {
         return;
     }
 
+    // Solo admin. Sin esto, cualquier usuario autenticado podía cambiar
+    // privilegios (escalada a admin). Solo el superadmin toca privilegios y
+    // nadie salvo él toca la cuenta superadmin (resuelve en código, no en BD).
+    const caller = getCurrentUserData(req);
+    if (!caller || caller.privileges !== "admin") {
+        res.status(403).json({ error: "No autorizado" });
+        return;
+    }
+    try {
+        const { rows: targetRows } = await pool.query<{ email: string }>(
+            "SELECT email FROM users WHERE id = $1",
+            [userId],
+        );
+        if (targetRows.length === 0) {
+            res.status(404).json({ error: "Usuario no encontrado" });
+            return;
+        }
+        const targetIsSuperadmin = isSuperadminEmail(targetRows[0].email);
+        const callerIsSuperadmin = isSuperadminEmail(caller.email);
+        if (targetIsSuperadmin && !callerIsSuperadmin) {
+            res.status(403).json({ error: "La cuenta superadmin no puede ser modificada" });
+            return;
+        }
+        if (privileges !== undefined && !callerIsSuperadmin) {
+            res.status(403).json({ error: "Solo el superadmin puede cambiar privilegios" });
+            return;
+        }
+    } catch (error) {
+        console.error("Error en verificación de permisos:", error);
+        res.status(500).json({ error: "Error en verificación de permisos" });
+        return;
+    }
+
     const payload: UpdateUserData = {};
 
     if (name !== undefined) {
@@ -111,7 +147,7 @@ export const updateAdminUser = async (req: Request, res: Response) => {
     }
 
     if (email !== undefined) {
-        payload.email = email;
+        payload.email = typeof email === "string" ? normalizeEmail(email) : email;
     }
 
     if (password !== undefined) {
@@ -139,6 +175,16 @@ export const updateAdminUser = async (req: Request, res: Response) => {
         const updatedUser = await userService.updateUser(userId, payload);
         res.json(updatedUser);
     } catch (error) {
+        if (
+            typeof error === "object" &&
+            error !== null &&
+            "code" in error &&
+            (error as { code?: string }).code === "23505"
+        ) {
+            res.status(409).json({ error: "El email ya está registrado" });
+            return;
+        }
+
         const message = error instanceof Error ? error.message : "Error al actualizar usuario";
 
         if (message === "Usuario no encontrado") {
@@ -163,6 +209,31 @@ export const updateAdminUserPlan = async (req: Request, res: Response) => {
 
     if (!userId) {
         res.status(400).json({ error: "ID inválido" });
+        return;
+    }
+
+    // Solo admin; el plan del superadmin solo lo toca el superadmin.
+    const caller = getCurrentUserData(req);
+    if (!caller || caller.privileges !== "admin") {
+        res.status(403).json({ error: "No autorizado" });
+        return;
+    }
+    try {
+        const { rows: targetRows } = await pool.query<{ email: string }>(
+            "SELECT email FROM users WHERE id = $1",
+            [userId],
+        );
+        if (
+            targetRows.length > 0 &&
+            isSuperadminEmail(targetRows[0].email) &&
+            !isSuperadminEmail(caller.email)
+        ) {
+            res.status(403).json({ error: "La cuenta superadmin no puede ser modificada" });
+            return;
+        }
+    } catch (error) {
+        console.error("Error en verificación de permisos:", error);
+        res.status(500).json({ error: "Error en verificación de permisos" });
         return;
     }
 
@@ -192,7 +263,13 @@ export const updateAdminUserPlan = async (req: Request, res: Response) => {
     }
 
     try {
-        const billing = await userService.updatePlan(userId, body);
+        // Los cambios hechos desde administración deben quedar identificados como tales,
+        // nunca aceptar un origen enviado por el cliente.
+        const billing = await userService.updatePlan(userId, {
+            ...body,
+            source: "admin",
+            orderId: undefined,
+        });
         res.json({
             message: "Plan actualizado correctamente",
             billing,

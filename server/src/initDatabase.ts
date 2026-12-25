@@ -55,9 +55,28 @@ export async function initDatabase() {
     ADD COLUMN IF NOT EXISTS registration_meta JSONB NOT NULL DEFAULT '{}'::jsonb;
   `);
 
+  // El primer índice distingue mayúsculas/minúsculas; el segundo impide
+  // duplicados reales por correo (p. ej. Foo@x.com vs foo@x.com). Si la base
+  // ya tiene duplicados, no tumbamos el arranque: se avisa para aplicar la
+  // migración manual.
   await pool.query(`
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_unique ON users(email);
+    DO $$
+    BEGIN
+      BEGIN
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_unique ON users(email);
+      EXCEPTION
+        WHEN unique_violation THEN
+          RAISE WARNING 'No se pudo crear idx_users_email_unique: existen correos duplicados. Ejecuta migrations-manual/deploy-users-email-unique.sql';
+      END;
 
+      BEGIN
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_lower_unique
+        ON users (LOWER(BTRIM(email)));
+      EXCEPTION
+        WHEN unique_violation THEN
+          RAISE WARNING 'No se pudo crear idx_users_email_lower_unique: existen correos duplicados. Ejecuta migrations-manual/deploy-users-email-unique.sql';
+      END;
+    END $$;
   `);
 
   await pool.query(`
@@ -89,6 +108,40 @@ export async function initDatabase() {
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_users_logins_login_time ON users_logins(login_time DESC);
     CREATE INDEX IF NOT EXISTS idx_users_logins_source_time ON users_logins(login_source, login_time DESC);
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS user_activity (
+      id BIGSERIAL PRIMARY KEY,
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      event_type TEXT NOT NULL,
+      client_source TEXT NOT NULL DEFAULT 'unknown',
+      ip_address TEXT,
+      user_agent TEXT,
+      meta JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_user_activity_user_time
+    ON user_activity(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_user_activity_event_time
+    ON user_activity(event_type, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_user_activity_time
+    ON user_activity(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_user_activity_user_event_time
+    ON user_activity(user_id, event_type, created_at DESC);
+  `);
+
+  await pool.query(`
+    ALTER TABLE user_activity
+    ADD COLUMN IF NOT EXISTS client_source TEXT NOT NULL DEFAULT 'unknown';
+  `);
+
+  await pool.query(`
+    ALTER TABLE user_activity
+    ADD COLUMN IF NOT EXISTS meta JSONB NOT NULL DEFAULT '{}'::jsonb;
   `);
 
   await pool.query(`
@@ -164,6 +217,16 @@ export async function initDatabase() {
     ADD COLUMN IF NOT EXISTS inventario_registro JSONB;
   `);
 
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS gctcp_spaces (
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      space_id TEXT NOT NULL,
+      data JSONB NOT NULL,
+      updated_at TIMESTAMP DEFAULT NOW(),
+      PRIMARY KEY (user_id, space_id)
+    );
+  `);
+
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS accounting_documents (
@@ -194,6 +257,139 @@ export async function initDatabase() {
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_crypto_payment_fulfillments_user_id ON crypto_payment_fulfillments(user_id);
   `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS apklis_claim_orders (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      product_id TEXT NOT NULL,
+      plan_tier TEXT NOT NULL CHECK (plan_tier IN ('pro')),
+      duration_months INTEGER NOT NULL CHECK (duration_months IN (1, 3, 12)),
+      expected_amount_cup NUMERIC(10, 2) NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('pending_review', 'approved', 'rejected', 'expired')),
+      apklis_licence_uuid TEXT NOT NULL,
+      apklis_licence_name TEXT NOT NULL,
+      apklis_licence_days INTEGER NOT NULL,
+      apklis_license TEXT,
+      apklis_username TEXT,
+      id_compra TEXT NOT NULL UNIQUE,
+      transaction_no TEXT,
+      sms_message TEXT NOT NULL,
+      sms_amount_cup NUMERIC(10, 2),
+      sms_amount_paid_cup NUMERIC(10, 2),
+      sms_payment_date TIMESTAMPTZ,
+      reviewed_at TIMESTAMPTZ,
+      reviewed_by UUID REFERENCES users(id) ON DELETE SET NULL,
+      review_notes TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS app_releases (
+      app_key TEXT PRIMARY KEY,
+      display_name TEXT NOT NULL,
+      download_url TEXT NOT NULL,
+      changelog TEXT NOT NULL DEFAULT '',
+      version_name TEXT NOT NULL,
+      version_code INTEGER NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_by UUID REFERENCES users(id) ON DELETE SET NULL
+    );
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS apps (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      slug TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      tagline TEXT NOT NULL DEFAULT '',
+      description TEXT NOT NULL DEFAULT '',
+      icon_url TEXT NOT NULL DEFAULT '',
+      platforms TEXT[] NOT NULL DEFAULT '{}',
+      price_label TEXT NOT NULL DEFAULT '',
+      download_url TEXT NOT NULL DEFAULT '',
+      release_key TEXT,
+      is_published BOOLEAN NOT NULL DEFAULT false,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS app_article_categories (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      app_id UUID NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      slug TEXT NOT NULL,
+      UNIQUE (app_id, slug)
+    );
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS app_articles (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      app_id UUID NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+      category_id UUID REFERENCES app_article_categories(id) ON DELETE SET NULL,
+      slug TEXT NOT NULL,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL DEFAULT '',
+      is_published BOOLEAN NOT NULL DEFAULT false,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (app_id, slug)
+    );
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_app_articles_app ON app_articles(app_id);
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS app_reviews (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      app_id UUID NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+      comment TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (app_id, user_id)
+    );
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_app_reviews_app ON app_reviews(app_id);
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS blog_posts (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      slug TEXT NOT NULL UNIQUE,
+      title TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT '',
+      cover_url TEXT NOT NULL DEFAULT '',
+      body TEXT NOT NULL DEFAULT '',
+      is_published BOOLEAN NOT NULL DEFAULT false,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_blog_posts_published
+      ON blog_posts(is_published, created_at DESC);
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_apklis_claim_orders_user ON apklis_claim_orders(user_id);
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_apklis_claim_orders_status ON apklis_claim_orders(status);
+  `);
+
   await pool.query(`
     CREATE TABLE IF NOT EXISTS updates (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -366,13 +562,41 @@ GROUP BY
   CREATE INDEX IF NOT EXISTS idx_time_entries_project_id ON time_entries(project_id);
 `);
 
-  await pool.query(`
+	await pool.query(`
   CREATE TABLE IF NOT EXISTS task_assignees (
     task_id UUID REFERENCES tasks(id) ON DELETE CASCADE,
     user_id UUID REFERENCES users(id),
     PRIMARY KEY (task_id, user_id)
   );
 `);
+
+  await pool.query(`
+    ALTER TABLE tasks
+      ADD COLUMN IF NOT EXISTS visibility TEXT NOT NULL DEFAULT 'public';
+  `);
+
+  await pool.query(`
+    DO $$
+    BEGIN
+      ALTER TABLE tasks
+        ADD CONSTRAINT tasks_visibility_check CHECK (visibility IN ('public', 'private'));
+    EXCEPTION WHEN duplicate_object THEN
+      NULL;
+    END
+    $$;
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS task_visible_to (
+      task_id UUID NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      PRIMARY KEY (task_id, user_id)
+    );
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_task_visible_to_user ON task_visible_to(user_id);
+  `);
 
   await pool.query(`
 CREATE TABLE IF NOT EXISTS invitations (
@@ -491,6 +715,46 @@ CREATE TABLE IF NOT EXISTS message_reads (
   PRIMARY KEY (conversation_id, user_id)
 );`);
 
+  // ==============================
+  // Espacios de trabajo contables colaborativos
+  // Cada workspace es una fila independiente con su propio blob cifrado;
+  // la membresía vive en resource_access/invitations con resource_type='workspace'.
+  // La tabla personal cont_ledger_records NO se toca (migración aditiva).
+  // ==============================
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS cont_workspaces (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      owner_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      registro JSONB NOT NULL DEFAULT '{}'::jsonb,
+      conversation_id UUID REFERENCES conversations(id) ON DELETE SET NULL,
+      created_at TIMESTAMP DEFAULT NOW(),
+      updated_at TIMESTAMP DEFAULT NOW()
+    );
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_cont_workspaces_owner ON cont_workspaces(owner_id);
+  `);
+
+  // Ampliar los CHECK polimórficos para admitir 'workspace'.
+  // DROP+ADD idempotente: barato en tablas pequeñas y autocurante ante drift.
+  await pool.query(`
+    ALTER TABLE invitations
+      DROP CONSTRAINT IF EXISTS invitations_resource_type_check;
+    ALTER TABLE invitations
+      ADD CONSTRAINT invitations_resource_type_check
+      CHECK (resource_type IN ('project', 'archive', 'workspace'));
+  `);
+
+  await pool.query(`
+    ALTER TABLE resource_access
+      DROP CONSTRAINT IF EXISTS resource_access_resource_type_check;
+    ALTER TABLE resource_access
+      ADD CONSTRAINT resource_access_resource_type_check
+      CHECK (resource_type IN ('project', 'archive', 'workspace'));
+  `);
+
   await pool.query(`
 CREATE TABLE IF NOT EXISTS conversation_invitations (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -517,6 +781,11 @@ CREATE TABLE IF NOT EXISTS agents (
   created_at TIMESTAMP DEFAULT NOW(),
   updated_at TIMESTAMP DEFAULT NOW()
 );
+`);
+
+  // Asegurar que conversations tenga agent_id (tabla agents ya existe aquí)
+  await pool.query(`
+  ALTER TABLE conversations ADD COLUMN IF NOT EXISTS agent_id UUID REFERENCES agents(id) ON DELETE SET NULL;
 `);
 
   await pool.query(`
@@ -665,6 +934,29 @@ await pool.query(`
   CREATE INDEX IF NOT EXISTS idx_manual_payment_orders_status ON manual_payment_orders(status);
 `);
 
+  // ==============================
+  // Descubre: votos de publicaciones
+  // ==============================
+  await pool.query(`
+    ALTER TABLE descubre_posts
+    ADD COLUMN IF NOT EXISTS votes_count INTEGER NOT NULL DEFAULT 0;
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS descubre_post_votes (
+      post_id UUID NOT NULL REFERENCES descubre_posts(id) ON DELETE CASCADE,
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (post_id, user_id)
+    );
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_descubre_post_votes_user
+    ON descubre_post_votes(user_id);
+  `);
+
+
 await pool.query(`
   ALTER TABLE manual_payment_orders
   ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ;
@@ -679,6 +971,29 @@ await pool.query(`
   ALTER TABLE manual_payment_orders
   ADD COLUMN IF NOT EXISTS review_notes TEXT;
 `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS support_tickets (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+      recipient_email TEXT NOT NULL,
+      recipient_name TEXT,
+      subject TEXT NOT NULL,
+      message TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+      email_status TEXT NOT NULL DEFAULT 'pending' CHECK (email_status IN ('pending', 'sent', 'failed')),
+      created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_support_tickets_created_at ON support_tickets(created_at DESC);
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_support_tickets_recipient_email ON support_tickets(recipient_email);
+  `);
 
   console.log("✅ Tablas verificadas o creadas correctamente.");
 }

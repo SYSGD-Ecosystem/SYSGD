@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react"
+import { useState } from "react"
 
 import { Input } from "../../../components/ui/input"
 import { Label } from "../../../components/ui/label"
@@ -45,17 +45,29 @@ import {
 import { Badge } from "../../../components/ui/badge"
 import { Avatar, AvatarFallback } from "../../../components/ui/avatar"
 import { 
-  Crown, 
+  AlertCircle,
+  ChevronLeft, 
+  ChevronRight, 
+  CreditCard, 
   Edit, 
+  Gem, 
+  Loader2,
+  RefreshCw,
   Search, 
   Shield, 
+  Sparkles, 
   Trash2, 
   User, 
   UserPlus, 
-  Users 
+  UserX, 
+  Users, 
+  X, 
+  Zap 
 } from "lucide-react"
+import type { LucideIcon } from "lucide-react"
 import { Button } from "../../../components/ui/button"
 import { useUsers } from "../../../hooks/connection/useUsers"
+import type { UserSegment } from "../../../types/user"
 
 // Tipos basados en la estructura existente de SYSGD
 interface UserData {
@@ -82,9 +94,30 @@ interface UserType {
 }
 
 export default function UsersPage() {
-  const { users, createUser, updateUser, updateUserPlan, deleteUser } = useUsers()
-  const [searchTerm, setSearchTerm] = useState("")
+  const {
+    users,
+    loading,
+    error,
+    page,
+    pageSize,
+    total,
+    totalPages,
+    summary,
+    search,
+    segment,
+    setSearch,
+    setSegment,
+    setPage,
+    setPageSize,
+    refetch,
+    createUser,
+    updateUser,
+    updateUserPlan,
+    deleteUser,
+  } = useUsers(20)
   const [isDialogOpen, setIsDialogOpen] = useState(false)
+  const [isSaving, setIsSaving] = useState(false)
+  const [saveError, setSaveError] = useState("")
   const [editingUser, setEditingUser] = useState<UserType | null>(null)
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
   const [userToDelete, setUserToDelete] = useState<UserType | null>(null)
@@ -98,20 +131,67 @@ export default function UsersPage() {
     planDurationMonths: 1 as 1 | 3 | 12,
   })
 
-  const filteredUsers = useMemo(() => {
-    return users.filter(
-      (user) =>
-        (user.name || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
-        (user.email || "").toLowerCase().includes(searchTerm.toLowerCase())
-    )
-  }, [users, searchTerm])
+  interface SegmentCard {
+    segment: UserSegment | null
+    title: string
+    value: number
+    icon: LucideIcon
+    hint: string
+  }
 
-  const stats = useMemo(() => {
-    const totalUsers = users.length
-    const adminUsers = users.filter((user) => user.privileges === "admin").length
-    const regularUsers = users.filter((user) => user.privileges === "user").length
-    return { totalUsers, adminUsers, regularUsers }
-  }, [users])
+  const segmentCards: SegmentCard[] = [
+    {
+      segment: null,
+      title: "Total de Usuarios",
+      value: summary.total,
+      icon: Users,
+      hint: `${summary.admins} admins · ${summary.regular} regulares`,
+    },
+    {
+      segment: "free",
+      title: "Free",
+      value: summary.free,
+      icon: User,
+      hint: "plan gratuito",
+    },
+    {
+      segment: "pro",
+      title: "Pro",
+      value: summary.pro,
+      icon: Zap,
+      hint: "plan pro vigente",
+    },
+    {
+      segment: "vip",
+      title: "VIP",
+      value: summary.vip,
+      icon: Gem,
+      hint: "plan vip vigente",
+    },
+    {
+      segment: "trial_pro",
+      title: "Trial Pro",
+      value: summary.trialProActive,
+      icon: Sparkles,
+      hint: "en periodo de prueba",
+    },
+    {
+      segment: "manual_license",
+      title: "Licencia Manual",
+      value: summary.manualLicenseBuyers,
+      icon: CreditCard,
+      hint: "compra Transfermóvil aprobada",
+    },
+    {
+      segment: "inactive_1y",
+      title: "Inactivos 1+ año",
+      value: summary.inactiveOverYear,
+      icon: UserX,
+      hint: "sin actividad en 365 días",
+    },
+  ]
+
+  const activeSegmentCard = segmentCards.find((card) => card.segment === segment)
 
   const getInitials = (name: string) => {
     return name
@@ -123,6 +203,7 @@ export default function UsersPage() {
   }
 
   const handleOpenDialog = (user?: UserType) => {
+    setSaveError("")
     if (user) {
       setEditingUser(user)
       setFormData({
@@ -152,48 +233,61 @@ export default function UsersPage() {
   const handleSave = async () => {
     const trimmedPassword = formData.password.trim()
 
-    if (editingUser) {
-      await updateUser(editingUser.id, {
-        name: formData.name,
-        email: formData.email,
-        ...(trimmedPassword ? { password: trimmedPassword } : {}),
-        privileges: formData.privileges,
-        status: formData.status,
-      })
+    setIsSaving(true)
+    setSaveError("")
 
-      const currentDuration = editingUser.user_data.billing.plan_validity?.duration_months
-      const currentTier = editingUser.user_data.billing.tier
-      const requiresPlanSync =
-        formData.tier !== currentTier ||
-        (formData.tier !== "free" &&
-          (!editingUser.user_data.billing.plan_validity ||
-            currentDuration !== formData.planDurationMonths))
-
-      if (requiresPlanSync) {
-        await updateUserPlan(editingUser.id, {
-          tier: formData.tier,
-          ...(formData.tier !== "free"
-            ? { durationMonths: formData.planDurationMonths }
-            : {}),
+    try {
+      if (editingUser) {
+        await updateUser(editingUser.id, {
+          name: formData.name,
+          email: formData.email,
+          ...(trimmedPassword ? { password: trimmedPassword } : {}),
+          privileges: formData.privileges,
+          status: formData.status,
         })
-      }
-    } else {
-      const createdUser = await createUser({
-        name: formData.name,
-        email: formData.email,
-        password: trimmedPassword,
-        privileges: formData.privileges,
-        status: formData.status,
-      })
 
-      if (formData.tier !== "free") {
-        await updateUserPlan(createdUser.id, {
-          tier: formData.tier,
-          durationMonths: formData.planDurationMonths,
+        const currentDuration = editingUser.user_data.billing.plan_validity?.duration_months
+        const currentTier = editingUser.user_data.billing.tier
+        const requiresPlanSync =
+          formData.tier !== currentTier ||
+          (formData.tier !== "free" &&
+            (!editingUser.user_data.billing.plan_validity ||
+              currentDuration !== formData.planDurationMonths))
+
+        if (requiresPlanSync) {
+          await updateUserPlan(editingUser.id, {
+            tier: formData.tier,
+            ...(formData.tier !== "free"
+              ? { durationMonths: formData.planDurationMonths }
+              : {}),
+          })
+        }
+      } else {
+        const createdUser = await createUser({
+          name: formData.name,
+          email: formData.email,
+          password: trimmedPassword,
+          privileges: formData.privileges,
+          status: formData.status,
         })
+
+        if (formData.tier !== "free") {
+          await updateUserPlan(createdUser.id, {
+            tier: formData.tier,
+            durationMonths: formData.planDurationMonths,
+          })
+        }
       }
+      setIsDialogOpen(false)
+    } catch (e: unknown) {
+      setSaveError(
+        e instanceof Error
+          ? e.message
+          : "No se pudieron guardar los cambios. Inténtalo de nuevo.",
+      )
+    } finally {
+      setIsSaving(false)
     }
-    setIsDialogOpen(false)
   }
 
   const formatPlanDuration = (months?: 1 | 3 | 12) => {
@@ -207,6 +301,13 @@ export default function UsersPage() {
     const date = new Date(value)
     if (Number.isNaN(date.getTime())) return "Sin fecha"
     return date.toLocaleDateString("es-CU")
+  }
+
+  const formatDateTime = (value?: string | null) => {
+    if (!value) return "Sin actividad"
+    const date = new Date(value)
+    if (Number.isNaN(date.getTime())) return "Sin actividad"
+    return date.toLocaleString("es-CU")
   }
 
   const handleDeleteClick = (user: UserType) => {
@@ -258,50 +359,32 @@ export default function UsersPage() {
         </Button>
       </div>
 
-      {/* Stats Cards */}
-      <div className="grid gap-4 sm:grid-cols-3">
-        <Card className="border-border">
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">
-              Total de Usuarios
-            </CardTitle>
-            <Users className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{stats.totalUsers}</div>
-            <p className="text-xs text-muted-foreground">
-              usuarios registrados
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card className="border-border">
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">
-              Administradores
-            </CardTitle>
-            <Crown className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{stats.adminUsers}</div>
-            <p className="text-xs text-muted-foreground">
-              con privilegios de admin
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card className="border-border">
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">
-              Usuarios Regulares
-            </CardTitle>
-            <User className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{stats.regularUsers}</div>
-            <p className="text-xs text-muted-foreground">usuarios estándar</p>
-          </CardContent>
-        </Card>
+      {/* Segment Cards (clicables para filtrar la tabla) */}
+      <div className="grid gap-4 sm:grid-cols-3 lg:grid-cols-4">
+        {segmentCards.map((card) => {
+          const Icon = card.icon
+          const isActive = card.segment === segment
+          return (
+            <Card
+              key={card.title}
+              className={`border-border cursor-pointer transition-colors hover:border-primary/50 ${
+                isActive ? "border-primary bg-primary/5" : ""
+              }`}
+              onClick={() => setSegment(card.segment === segment && card.segment !== null ? null : card.segment)}
+            >
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="text-sm font-medium">
+                  {card.title}
+                </CardTitle>
+                <Icon className="h-4 w-4 text-muted-foreground" />
+              </CardHeader>
+              <CardContent>
+                <div className="text-2xl font-bold">{card.value}</div>
+                <p className="text-xs text-muted-foreground">{card.hint}</p>
+              </CardContent>
+            </Card>
+          )
+        })}
       </div>
 
       {/* Users Table */}
@@ -314,18 +397,65 @@ export default function UsersPage() {
                 Lista completa de todos los usuarios registrados
               </CardDescription>
             </div>
-            <div className="relative w-72">
-              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-              <Input
-                placeholder="Buscar usuarios..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="pl-10"
-              />
+            <div className="flex items-center gap-2">
+              {segment && activeSegmentCard && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setSegment(null)}
+                  className="gap-1 text-primary hover:text-primary"
+                >
+                  Filtro: {activeSegmentCard.title}
+                  <X className="h-3 w-3" />
+                </Button>
+              )}
+              <div className="relative w-72">
+                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                <Input
+                  placeholder="Buscar por nombre o email..."
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  className="pl-10 pr-10"
+                  aria-busy={loading}
+                />
+                {loading && (
+                  <Loader2 className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted-foreground" />
+                )}
+              </div>
             </div>
           </div>
         </CardHeader>
         <CardContent>
+          {error && (
+            <div
+              role="alert"
+              className="mb-3 flex flex-col gap-3 rounded-lg border border-destructive/30 bg-destructive/10 p-3 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="flex items-start gap-2">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+                <div>
+                  <p className="text-sm font-medium text-destructive">
+                    No se pudieron cargar los usuarios
+                  </p>
+                  <p className="text-xs text-destructive/80">{error}</p>
+                </div>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={refetch}
+                disabled={loading}
+                className="gap-2"
+              >
+                {loading ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-4 w-4" />
+                )}
+                Reintentar
+              </Button>
+            </div>
+          )}
           <div className="rounded-md border border-border overflow-x-auto">
             <Table>
               <TableHeader>
@@ -335,11 +465,22 @@ export default function UsersPage() {
                   <TableHead>Privilegios</TableHead>
                   <TableHead>Tier</TableHead>
                   <TableHead>Estado</TableHead>
+                  <TableHead>Última actividad</TableHead>
                   <TableHead className="text-right">Acciones</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filteredUsers.map((user) => (
+                {loading ? (
+                  <TableRow>
+                    <TableCell colSpan={7} className="h-32 text-center">
+                      <span className="inline-flex items-center gap-2 text-muted-foreground">
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        {search.trim() ? "Buscando usuarios..." : "Cargando usuarios..."}
+                      </span>
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  users.map((user) => (
                   <TableRow key={user.id}>
                     <TableCell className="font-medium">
                       <div className="flex items-center space-x-3">
@@ -385,6 +526,9 @@ export default function UsersPage() {
                         {getStatusBadge(user.status).label}
                       </Badge>
                     </TableCell>
+                    <TableCell className="whitespace-nowrap">
+                      {formatDateTime(user.last_activity_at)}
+                    </TableCell>
                     <TableCell className="text-right">
                       <div className="flex items-center justify-end space-x-2">
                         <Button
@@ -408,22 +552,74 @@ export default function UsersPage() {
                       </div>
                     </TableCell>
                   </TableRow>
-                ))}
+                  ))
+                )}
               </TableBody>
             </Table>
           </div>
 
-          {filteredUsers.length === 0 && (
+          {users.length === 0 && !loading && !error && (
             <div className="text-center py-8">
               <Users className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
               <p className="text-muted-foreground">No se encontraron usuarios</p>
             </div>
           )}
+
+          <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-xs text-muted-foreground">
+              Mostrando {users.length} de {total} usuarios · Página {page} de {totalPages}
+            </p>
+            <div className="flex items-center gap-2">
+              <Select
+                value={String(pageSize)}
+                onValueChange={(value) => {
+                  setPageSize(Number(value))
+                  setPage(1)
+                }}
+              >
+                <SelectTrigger className="w-32">
+                  <SelectValue placeholder="Por página" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="10">10 / página</SelectItem>
+                  <SelectItem value="20">20 / página</SelectItem>
+                  <SelectItem value="50">50 / página</SelectItem>
+                  <SelectItem value="100">100 / página</SelectItem>
+                </SelectContent>
+              </Select>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setPage(Math.max(page - 1, 1))}
+                disabled={page <= 1 || loading}
+                className="gap-1"
+              >
+                <ChevronLeft className="h-4 w-4" />
+                Anterior
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setPage(Math.min(page + 1, totalPages))}
+                disabled={page >= totalPages || loading}
+                className="gap-1"
+              >
+                Siguiente
+                <ChevronRight className="h-4 w-4" />
+              </Button>
+            </div>
+          </div>
         </CardContent>
       </Card>
 
       {/* Create/Edit Dialog */}
-      <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
+      <Dialog
+        open={isDialogOpen}
+        onOpenChange={(open) => {
+          if (!open && isSaving) return
+          setIsDialogOpen(open)
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
@@ -566,19 +762,40 @@ export default function UsersPage() {
               </Select>
             </div>
           </div>
+          {saveError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{saveError}</span>
+            </div>
+          )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setIsDialogOpen(false)}>
+            <Button
+              variant="outline"
+              onClick={() => setIsDialogOpen(false)}
+              disabled={isSaving}
+            >
               Cancelar
             </Button>
             <Button
               onClick={handleSave}
               disabled={
+                isSaving ||
                 !formData.name ||
                 !formData.email ||
                 (!editingUser && !formData.password.trim())
               }
             >
-              {editingUser ? "Guardar Cambios" : "Crear Usuario"}
+              {isSaving ? (
+                <>
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  {editingUser ? "Guardando..." : "Creando..."}
+                </>
+              ) : (
+                editingUser ? "Guardar Cambios" : "Crear Usuario"
+              )}
             </Button>
           </DialogFooter>
         </DialogContent>

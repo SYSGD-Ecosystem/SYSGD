@@ -8,9 +8,14 @@ import type {
 	ReviewManualPaymentOrderInput,
 } from "../types/manualPayment";
 import { UserService } from "./userService";
+import type { BillingData } from "../types/user";
 
-const RECEIVER_CARD = "9238-1299-7124-1767";
-const CONFIRMATION_PHONE = "51158544";
+// const RECEIVER_CARD = "9238-1299-7124-1767";
+// const CONFIRMATION_PHONE = "51158544";
+
+const RECEIVER_CARD = "9212-9598-7255-8673";
+const CONFIRMATION_PHONE = "52375492";
+
 const userService = new UserService();
 
 const MANUAL_PAYMENT_PRODUCTS: ManualPaymentProduct[] = [
@@ -19,7 +24,7 @@ const MANUAL_PAYMENT_PRODUCTS: ManualPaymentProduct[] = [
 		tier: "pro",
 		duration_months: 1,
 		name: "Plan Pro por 1 mes",
-		price_cup: 50,
+		price_cup: 250,
 		discount_percent: 0,
 		description: "Acceso Pro mensual para la plataforma principal.",
 		features: [
@@ -33,9 +38,9 @@ const MANUAL_PAYMENT_PRODUCTS: ManualPaymentProduct[] = [
 		tier: "pro",
 		duration_months: 3,
 		name: "Plan Pro por 3 meses",
-		price_cup: 135,
-		discount_percent: 10,
-		description: "Ahorra 10 por ciento respecto al pago mensual.",
+		price_cup: 650,
+		discount_percent: 13,
+		description: "Ahorra 13.33 por ciento respecto al pago mensual.",
 		features: [
 			"Generacion de facturas",
 			"Funciones premium del plan Pro",
@@ -47,7 +52,7 @@ const MANUAL_PAYMENT_PRODUCTS: ManualPaymentProduct[] = [
 		tier: "pro",
 		duration_months: 12,
 		name: "Plan Pro por 1 año",
-		price_cup: 480,
+		price_cup: 2400,
 		discount_percent: 20,
 		description: "Ahorra 20 por ciento respecto al pago mensual.",
 		features: [
@@ -55,7 +60,7 @@ const MANUAL_PAYMENT_PRODUCTS: ManualPaymentProduct[] = [
 			"Funciones premium del plan Pro",
 			"Base para futuras funciones Pro",
 		],
-	},
+	}/*,
 	{
 		id: "tm_vip_1m",
 		tier: "vip",
@@ -97,7 +102,7 @@ const MANUAL_PAYMENT_PRODUCTS: ManualPaymentProduct[] = [
 			"Funciones experimentales",
 			"Prioridad para funciones avanzadas",
 		],
-	},
+	},*/
 ];
 
 const toNormalizedPhone = (value: string) => value.replace(/\D/g, "");
@@ -149,7 +154,8 @@ export const getManualPaymentInstructions = () => ({
 	receiverCard: RECEIVER_CARD,
 	confirmationPhone: CONFIRMATION_PHONE,
 	importantNotes: [
-			"Debes confirmar el numero 51158544 en Transfermovil.",
+			// "Debes confirmar el numero 51158544 en Transfermovil.",
+			"Debes confirmar el numero 52375492 en Transfermovil.",
 			'Debes marcar la opcion "El destinatario recibe mi numero de movil".',
 			"Si no compartes tu numero movil, la verificacion puede retrasarse o perderse.",
 		],
@@ -217,6 +223,14 @@ export const createManualPaymentOrder = async (
 			? new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
 			: null;
 
+	const previousBillingResult = status === "provisional"
+		? await pool.query<{ billing: BillingData | null }>(
+			"SELECT user_data->'billing' AS billing FROM users WHERE id = $1",
+			[userId],
+		)
+		: null;
+	const previousBilling = previousBillingResult?.rows[0]?.billing ?? null;
+
 	const { rows } = await pool.query<ManualPaymentOrder>(
 		`INSERT INTO manual_payment_orders (
 		      user_id,
@@ -234,9 +248,10 @@ export const createManualPaymentOrder = async (
 		      receiver_phone_shared,
 		      receiver_card,
 		      confirmation_phone,
-		      grace_expires_at
+		      grace_expires_at,
+		      previous_billing
 		   ) VALUES (
-		      $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
+		      $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
 		   )
 		   RETURNING id, user_id, product_id, plan_tier, duration_months, expected_amount_cup,
 		             status, payer_phone, sms_message, sms_transaction_id, sms_amount_cup,
@@ -260,6 +275,7 @@ export const createManualPaymentOrder = async (
 			RECEIVER_CARD,
 			CONFIRMATION_PHONE,
 			graceExpiresAt,
+			previousBilling ? JSON.stringify(previousBilling) : null,
 		],
 	);
 
@@ -267,21 +283,39 @@ export const createManualPaymentOrder = async (
 		await userService.updatePlan(userId, {
 			tier: product.tier,
 			durationMonths: product.duration_months,
+			source: "manual_payment_order",
+			orderId: rows[0].id,
 		});
 	}
 
 	return rows[0];
 };
 
+// export const listAllManualPaymentOrders = async (): Promise<ManualPaymentOrder[]> => {
+// 	const { rows } = await pool.query<ManualPaymentOrder>(
+// 		`SELECT id, user_id, product_id, plan_tier, duration_months, expected_amount_cup,
+// 		        status, payer_phone, sms_message, sms_transaction_id, sms_amount_cup,
+// 		        sms_payment_date, confirmation_phone_acknowledged, receiver_phone_shared,
+// 		        receiver_card, confirmation_phone, grace_expires_at, reviewed_at,
+// 		        reviewed_by, review_notes, created_at, updated_at
+// 		   FROM manual_payment_orders
+// 		  ORDER BY created_at DESC`,
+// 	);
+
+// 	return rows;
+// };
+
 export const listAllManualPaymentOrders = async (): Promise<ManualPaymentOrder[]> => {
 	const { rows } = await pool.query<ManualPaymentOrder>(
-		`SELECT id, user_id, product_id, plan_tier, duration_months, expected_amount_cup,
-		        status, payer_phone, sms_message, sms_transaction_id, sms_amount_cup,
-		        sms_payment_date, confirmation_phone_acknowledged, receiver_phone_shared,
-		        receiver_card, confirmation_phone, grace_expires_at, reviewed_at,
-		        reviewed_by, review_notes, created_at, updated_at
-		   FROM manual_payment_orders
-		  ORDER BY created_at DESC`,
+		`SELECT o.id, o.user_id, o.product_id, o.plan_tier, o.duration_months,
+		        o.expected_amount_cup, o.status, o.payer_phone, o.sms_message,
+		        o.sms_transaction_id, o.sms_amount_cup, o.sms_payment_date,
+		        o.confirmation_phone_acknowledged, o.receiver_phone_shared,
+		        o.receiver_card, o.confirmation_phone, o.grace_expires_at,
+		        o.reviewed_at, o.reviewed_by, o.review_notes, o.created_at,
+		        o.updated_at, users.name AS user_name, users.email AS user_email
+		   FROM manual_payment_orders o LEFT JOIN users ON o.user_id = users.id
+		  ORDER BY o.created_at DESC`,
 	);
 
 	return rows;
@@ -292,11 +326,11 @@ export const reviewManualPaymentOrder = async (
 	reviewerId: string,
 	input: ReviewManualPaymentOrderInput,
 ): Promise<ManualPaymentOrder> => {
-	const { rows } = await pool.query<ManualPaymentOrder>(
+	const { rows } = await pool.query<ManualPaymentOrder & { previous_billing: BillingData | null }>(
 		`SELECT id, user_id, product_id, plan_tier, duration_months, expected_amount_cup,
 		        status, payer_phone, sms_message, sms_transaction_id, sms_amount_cup,
 		        sms_payment_date, confirmation_phone_acknowledged, receiver_phone_shared,
-		        receiver_card, confirmation_phone, grace_expires_at, reviewed_at,
+		        receiver_card, confirmation_phone, grace_expires_at, previous_billing, reviewed_at,
 		        reviewed_by, review_notes, created_at, updated_at
 		   FROM manual_payment_orders
 		  WHERE id = $1`,
@@ -316,7 +350,17 @@ export const reviewManualPaymentOrder = async (
 		await userService.updatePlan(currentOrder.user_id, {
 			tier: currentOrder.plan_tier,
 			durationMonths: currentOrder.duration_months,
+			source: "manual_payment_order",
+			orderId: currentOrder.id,
 		});
+	}
+
+	if (input.status === "rejected" && currentOrder.status === "provisional") {
+		await userService.restorePlanFromManualOrder(
+			currentOrder.user_id,
+			currentOrder.id,
+			currentOrder.previous_billing,
+		);
 	}
 
 	const { rows: updatedRows } = await pool.query<ManualPaymentOrder>(

@@ -4,6 +4,9 @@ import path from "node:path";
 import fs from "node:fs";
 import { createServer } from "http";
 import { initDatabase } from "./initDatabase";
+import { initActivationCardsDatabase } from "./initActivationCardsDatabase";
+import { initManualPaymentDatabase } from "./initManualPaymentDatabase";
+import { checkExpiredManualPaymentOrders } from "./services/manual-payment-expiry.service";
 import routes from "./routes";
 import passport from "passport";
 import "./passport";
@@ -34,7 +37,7 @@ if (isAcceptAllOrigins) {
 		}),
 	);
 } else if (allowedOrigins.length === 0) {
-	console.log(`Aceptando solicitudes desde ${CLIENT_HOST}`);
+	console.log(`Aceptando solicitudes desde: ${CLIENT_HOST}`);
 	app.use(
 		cors({
 			origin: CLIENT_HOST,
@@ -94,8 +97,7 @@ app.get(
 			maxAge: 1000 * 60 * 60 * 24,
 		});
 
-		// console.log("Redirigiendo a cliente con token:", token);
-
+		// Nunca registrar el token en logs: es una credencial.
 		res.redirect(
 			`${process.env.CLIENT_HOST}/login?token=${token}` || `http://localhost:5173/login?token=${token}`,
 		);
@@ -123,13 +125,23 @@ app.get("/", (_req, res) => {
 	// 	}
 	// });
 });
-
+// console.log("test");
 if (shouldInitDB) {
 	initDatabase()
+		.then(() => initActivationCardsDatabase())
+		.then(() => initManualPaymentDatabase())
 		.then(() => {
 			initSocketIO(httpServer);
+			void checkExpiredManualPaymentOrders().catch((error) =>
+				console.error("[billing-check] Error en revisión inicial:", error)
+			);
+			setInterval(() => {
+				void checkExpiredManualPaymentOrders().catch((error) =>
+					console.error("[billing-check] Error en revisión periódica:", error)
+				);
+			}, 24 * 60 * 60 * 1000);
 			httpServer.listen(PORT, () => {
-				console.log(`🚀 SYSGD corriendo en http://localhost:${PORT}`);
+				console.log(`🚀 SYSGD Ecosystem corriendo en http://localhost:${PORT}`);
 			});
 		})
 		.catch((error) => {
@@ -137,8 +149,24 @@ if (shouldInitDB) {
 			process.exit(1);
 		});
 } else {
-	initSocketIO(httpServer);
-	httpServer.listen(PORT, () => {
-		console.log(`🚀 SYSGD corriendo en http://localhost:${PORT}`);
-	});
+	initActivationCardsDatabase()
+		.then(() => initManualPaymentDatabase())
+		.then(() => {
+			initSocketIO(httpServer);
+			void checkExpiredManualPaymentOrders().catch((error) =>
+				console.error("[billing-check] Error en revisión inicial:", error)
+			);
+			setInterval(() => {
+				void checkExpiredManualPaymentOrders().catch((error) =>
+					console.error("[billing-check] Error en revisión periódica:", error)
+				);
+			}, 24 * 60 * 60 * 1000);
+			httpServer.listen(PORT, () => {
+				console.log(`🚀 SYSGD corriendo en http://localhost:${PORT}`);
+			});
+		})
+		.catch((error) => {
+			console.error("Error al inicializar las tablas de tarjetas:", error);
+			process.exit(1);
+		});
 }
